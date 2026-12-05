@@ -101,6 +101,10 @@ Ayarlar Windows'ta `%APPDATA%\SwiftExplorer\config.json`, Linux'ta `~/.config/Sw
 - Windows çok uzun yollardaki (yaklaşık 260+ karakter) dosyaları geri dönüşüm kutusuna taşıyamaz; bu dosyalar doğrudan silinir ve Ctrl+Z geri getiremez.
 - Ağ konumları Windows Dosya Gezgini'nde açılır.
 
+## Destek
+
+Swift Explorer ücretsiz ve öyle kalacak. Dosya Gezgini yerine her gün kullanıyorsanız [GitHub Sponsors](https://github.com/sponsors/misutesu-desu) üzerinden destek olmak, bakımının ve güncellemelerin sürmesini sağlar. Hata bildirimleri ve öneriler için [Issues](../../issues) da açık.
+
 ## Lisans
 
 [MIT](LICENSE). Linux sürümü Microsoft'un [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) setinden birkaç ikon içerir ([MIT](assets/LICENSE-fluent-icons.txt)).

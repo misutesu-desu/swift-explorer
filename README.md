@@ -107,6 +107,10 @@ Settings are stored in `%APPDATA%\SwiftExplorer\config.json` on Windows and `~/.
 - Windows can't move files with very long paths (around 260+ characters) to the Recycle Bin, so they are deleted directly and Ctrl+Z can't bring them back.
 - Network locations open in Windows File Explorer.
 
+## Support
+
+Swift Explorer is free and will stay that way. If you use it every day instead of File Explorer, [sponsoring me on GitHub](https://github.com/sponsors/misutesu-desu) is what keeps it maintained and updated. Bug reports and feature ideas in [Issues](../../issues) help too.
+
 ## License
 
 [MIT](LICENSE). The Linux build includes a few icons from Microsoft's [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) ([MIT](assets/LICENSE-fluent-icons.txt)).
