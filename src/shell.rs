@@ -567,6 +567,8 @@ type QueryFn = fn(&[PathBuf], &egui::Context, &dyn Fn() -> bool) -> Option<(Open
 const QUERY_LIMIT: Duration = Duration::from_secs(5);
 /// Çalıştırılan komut kendi penceresini açıp bekletebilir; yeni sorgu onu bundan fazla beklemez
 const INVOKE_LIMIT: Duration = Duration::from_millis(500);
+/// Ön ısıtma sorgusunun sırası; gerçek istekler 1'den başlar
+const WARM_UP: u64 = 0;
 
 enum Command {
     Query { seq: u64, paths: Vec<PathBuf> },
@@ -687,7 +689,10 @@ unsafe fn serve(shared: &Shared, ctx: &egui::Context, tx: &Sender<Reply>, query:
                     open = None;
                     let stale = || shared.inbox.lock().unwrap().superseded();
                     let items = query(&paths, ctx, &stale).map(|(menu, items)| {
-                        open = Some((seq, menu));
+                        // Isıtma menüsü tutulmaz, yoksa güncelleyicinin değiştireceği exe'ye bağlı kalır
+                        if seq != WARM_UP {
+                            open = Some((seq, menu));
+                        }
                         items
                     });
                     let _ = tx.send(Reply::Menu { seq, items });
@@ -733,6 +738,7 @@ pub struct ShellMenu {
     seq: u64,
     paths: Vec<PathBuf>,
     state: State,
+    warmed: bool,
     query: QueryFn,
     query_limit: Duration,
 }
@@ -744,7 +750,7 @@ impl ShellMenu {
 
     fn with(ctx: &egui::Context, query: QueryFn, query_limit: Duration) -> ShellMenu {
         let (tx, rx) = channel();
-        ShellMenu { ctx: ctx.clone(), worker: None, tx, rx, seq: 0, paths: Vec::new(), state: State::Idle, query, query_limit }
+        ShellMenu { ctx: ctx.clone(), worker: None, tx, rx, seq: WARM_UP, paths: Vec::new(), state: State::Idle, warmed: false, query, query_limit }
     }
 
     fn post(&mut self, command: Command) {
@@ -752,11 +758,21 @@ impl ShellMenu {
         worker.0.update(|i| i.push(command));
     }
 
+    /// Uzantı DLL'lerini önceden yükletir; ilk menü soğuk açılışı beklemesin
+    pub fn warm_up(&mut self) {
+        if !std::mem::replace(&mut self.warmed, true) {
+            if let Ok(exe) = std::env::current_exe() {
+                self.post(Command::Query { seq: WARM_UP, paths: vec![exe] });
+            }
+        }
+    }
+
     /// Seçili öğelerin menüsünü ister; aynı seçim için yeniden sormaz
     pub fn request(&mut self, paths: Vec<PathBuf>) {
         if !matches!(self.state, State::Idle) && self.paths == paths {
             return;
         }
+        self.warmed = true;
         self.paths = paths;
         self.send_query();
     }

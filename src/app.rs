@@ -666,6 +666,9 @@ impl eframe::App for App {
         if self.revealed {
             crate::update::confirm_started();
         }
+        if self.revealed && !self.parked {
+            self.shell_menu.warm_up();
+        }
 
         if !self.parked && matches!(self.dialog, Dialog::None) && self.tab().request_load() {
             self.apply(Action::LoadTab);

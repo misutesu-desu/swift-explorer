@@ -181,6 +181,8 @@ impl ShellMenu {
         ShellMenu
     }
 
+    pub fn warm_up(&mut self) {}
+
     pub fn request(&mut self, _paths: Vec<PathBuf>) {}
 
     pub fn release(&mut self) {}
