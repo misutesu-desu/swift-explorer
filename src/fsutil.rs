@@ -900,10 +900,19 @@ pub fn already_exists(p: &Path) -> io::Error {
 /// Var olan bir öğenin üzerine yazmadan yeniden adlandırır. Yalnızca büyük/küçük harfi değişen
 /// ad Windows'ta aynı dosyayı gösterir, o engel sayılmaz.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    if to.exists() && !crate::win::same_file(from, to) {
+    if fs::symlink_metadata(to).is_ok() && !only_case_differs(from, to) {
         return Err(already_exists(to));
     }
     fs::rename(from, to)
+}
+
+/// Dosya kimliğine bakmak yetmez: bağlantı ile hedefi ve aynı dosyanın iki sabit bağlantısı da
+/// aynı kimliği verir. Yeni ad klasörde birebir yazılıyorsa ayrı bir öğedir.
+fn only_case_differs(from: &Path, to: &Path) -> bool {
+    let (Some(a), Some(b)) = (from.file_name(), to.file_name()) else { return false };
+    from.parent() == to.parent()
+        && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        && from.parent().and_then(|dir| fs::read_dir(dir).ok()).is_some_and(|mut dir| dir.all(|e| e.is_ok_and(|e| e.file_name() != b)))
 }
 
 pub fn read_entry(path: &Path) -> Option<Entry> {
@@ -1794,6 +1803,10 @@ mod tests {
         assert_eq!(rename_new(&root.join("a.txt"), &root.join("b.txt")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"b");
         rename_new(&root.join("a.txt"), &root.join("A.txt")).unwrap();
+        // Aynı dosyanın ikinci adı ayrı bir öğedir, yok olmamalı
+        fs::hard_link(root.join("A.txt"), root.join("c.txt")).unwrap();
+        assert_eq!(rename_new(&root.join("c.txt"), &root.join("A.txt")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        fs::remove_file(root.join("c.txt")).unwrap();
         assert!(fs::read_dir(&root).unwrap().any(|e| e.unwrap().file_name() == "A.txt"));
         fs::remove_dir_all(&root).unwrap();
     }
