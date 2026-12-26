@@ -8,8 +8,26 @@ pub(super) enum GLine {
     Row(usize, usize),
 }
 
+/// İlk kutunun sol boşluğu
+const GRID_LEFT: f32 = 4.0;
+
+/// İçerik koordinatındaki dikdörtgene değen kutuların `view` sıraları
+pub(super) fn tiles_in(lines: &[(f32, f32, GLine)], tile: Vec2, gap: f32, r: Rect) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (y, _, line) in lines {
+        let GLine::Row(a, b) = line else { continue };
+        for i in *a..*b {
+            let x = GRID_LEFT + (i - a) as f32 * (tile.x + gap);
+            if Rect::from_min_size(egui::pos2(x, *y), tile).intersects(r) {
+                out.push(i);
+            }
+        }
+    }
+    out
+}
+
 impl App {
-    pub(super) fn grid_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    pub(super) fn grid_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> Shown {
         let size = VIEW_LEVELS[self.view_level].0 as f32;
         // Explorer ölçüleri: 96 px simgede öğe aralığı ~122 px, ad en fazla 3 satır
         let tile_w = (size + 22.0).max(80.0);
@@ -21,7 +39,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let px = icon_px(&ctx, size);
 
-        let App { tabs, active, images, renaming, show_ext, accent, clipboard, cut_paths, item_rects, type_names, .. } = self;
+        let App { tabs, active, images, renaming, show_ext, accent, clipboard, cut_paths, type_names, .. } = self;
         let (show_ext, accent) = (*show_ext, *accent);
         let t = &mut tabs[*active];
         let in_search = t.search.is_some();
@@ -100,13 +118,12 @@ impl App {
                 let ui = &mut row_ui;
                 ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                 {
-                    ui.add_space(4.0);
+                    ui.add_space(GRID_LEFT);
                     for r in row_start..row_end {
                         let idx = t.view[r];
                         let e = t.entries[idx].clone();
                         let selected = t.selection.contains(&idx);
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(tile_w, tile_h), Sense::click_and_drag());
-                        item_rects.push((idx, rect));
                         let painter = ui.painter().clone();
                         if selected {
                             painter.rect_filled(rect, 4.0, if resp.hovered() { pl.sel_hover } else { pl.sel });
@@ -197,6 +214,7 @@ impl App {
             }
         });
         t.scrolled(out.state.offset.y);
+        let shown = Shown::new(&out, Rows::Tiles { lines: glines, tile: egui::vec2(tile_w, tile_h), gap });
         if let Some(label) = toggle_group {
             if !t.collapsed_groups.remove(&label) {
                 t.collapsed_groups.insert(label);
@@ -211,5 +229,20 @@ impl App {
             *renaming = None;
             self.commit_rename(p, text);
         }
+        shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marquee_covers_tiles_outside_the_window() {
+        let lines = [(0.0, 34.0, GLine::Head(0)), (34.0, 54.0, GLine::Row(0, 3)), (88.0, 54.0, GLine::Row(3, 5)), (5000.0, 54.0, GLine::Row(5, 8))];
+        let hit = |x0: f32, y0: f32, x1: f32, y1: f32| tiles_in(&lines, Vec2::splat(50.0), 4.0, Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)));
+        assert_eq!(hit(60.0, 40.0, 70.0, 100.0), [1, 4]);
+        assert_eq!(hit(0.0, 0.0, 500.0, 30.0), [] as [usize; 0]);
+        assert_eq!(hit(0.0, 100.0, 10.0, 6000.0), [3, 5]);
     }
 }

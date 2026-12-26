@@ -4,6 +4,57 @@ use super::*;
 
 const ERROR: Color32 = Color32::from_rgb(209, 52, 56);
 
+/// Çizilen listenin yerleşimi
+pub(super) struct Shown {
+    /// Listenin ekranda görünen bölümü
+    rect: Rect,
+    scroll: f32,
+    max_scroll: f32,
+    rows: Rows,
+}
+
+pub(super) enum Rows {
+    Lines { lines: Lines, row_h: f32, head_h: f32 },
+    Tiles { lines: Vec<(f32, f32, GLine)>, tile: Vec2, gap: f32 },
+}
+
+impl Shown {
+    pub(super) fn new(out: &egui::scroll_area::ScrollAreaOutput<()>, rows: Rows) -> Shown {
+        Shown { rect: out.inner_rect, scroll: out.state.offset.y, max_scroll: (out.content_size.y - out.inner_rect.height()).max(0.0), rows }
+    }
+
+    /// İçeriğin başlangıcının ekrandaki yeri
+    fn origin(&self) -> Vec2 {
+        self.rect.min.to_vec2() - egui::vec2(0.0, self.scroll)
+    }
+
+    /// İçerik koordinatındaki dikdörtgene değen öğelerin `view` sıraları, ekranda olmayanlar da dahil
+    fn hits(&self, r: Rect) -> Vec<usize> {
+        match &self.rows {
+            Rows::Lines { lines, row_h, head_h } => lines.between(r.y_range(), *row_h, *head_h),
+            Rows::Tiles { lines, tile, gap } => tiles_in(lines, *tile, *gap, r),
+        }
+    }
+}
+
+/// Seçim dikdörtgeni
+pub(super) struct Marquee {
+    tab: usize,
+    /// İçerik koordinatında, liste kayınca yerinde kalır
+    start: Pos2,
+    /// Son uygulanan öğeler ve ardından seçimin damgası
+    hits: Vec<usize>,
+    stamp: u64,
+}
+
+/// İmleç liste kenarına yaklaşınca saniyedeki kaydırma, yukarısı eksi. Kenardan uzaklaştıkça hızlanır.
+fn edge_speed(y: f32, list: egui::Rangef, zone: f32) -> f32 {
+    let zone = zone.min(list.span() / 4.0);
+    let up = (list.min + zone - y).max(0.0);
+    let down = (y - (list.max - zone)).max(0.0);
+    (down - up).clamp(-120.0, 120.0) * 14.0
+}
+
 /// Satır/kutu tıklama mantığı (Explorer ile aynı)
 pub(super) fn handle_item_click(t: &mut Tab, resp: &egui::Response, row: usize, idx: usize, selected: bool, e: &Entry, actions: &mut Vec<Action>) {
     let (ctrl, shift) = resp.ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
@@ -42,7 +93,6 @@ pub(super) fn handle_item_click(t: &mut Tab, resp: &egui::Response, row: usize, 
 
 impl App {
     pub(super) fn file_area(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let accent = self.accent;
         let (in_search, current, can_undo) = {
             let t = &self.tabs[self.active];
             (t.search.is_some(), t.path.clone(), !self.undo.is_empty())
@@ -57,7 +107,6 @@ impl App {
             self.tab().selection.clear();
         }
         if bg.drag_started() {
-            self.marquee = bg.interact_pointer_pos().map(|p| (self.active, p));
             if !ui.input(|i| i.modifiers.ctrl) {
                 self.tab().selection.clear();
             }
@@ -104,12 +153,7 @@ impl App {
             let t = self.tab();
             t.restore_scroll.get_or_insert(t.scroll);
         }
-        self.item_rects.clear();
-        if self.view_level == 0 {
-            self.details_view(ui, actions);
-        } else {
-            self.grid_view(ui, actions);
-        }
+        let shown = if self.view_level == 0 { self.details_view(ui, actions) } else { self.grid_view(ui, actions) };
 
         // Boş alana bırakma: bu klasöre
         if !in_search {
@@ -120,25 +164,51 @@ impl App {
             }
         }
 
-        // Seçim dikdörtgeni
-        if let Some((_, start)) = self.marquee.filter(|(tab, _)| *tab == self.active) {
-            if bg.dragged() {
-                if let Some(now) = ui.input(|i| i.pointer.latest_pos()) {
-                    let r = Rect::from_two_pos(start, now);
-                    ui.painter().rect(r, 2.0, accent.gamma_multiply(0.15), Stroke::new(1.0_f32, accent), egui::StrokeKind::Inside);
-                    let hits: Vec<usize> = self.item_rects.iter().filter(|(_, rr)| rr.intersects(r)).map(|(i, _)| *i).collect();
-                    let t = self.tab();
-                    if !ui.input(|i| i.modifiers.ctrl) {
-                        t.selection.clear();
-                    }
-                    t.selection.extend(hits.iter().copied());
-                    if let Some(&last) = hits.last() {
-                        t.cursor = Some(last);
-                    }
-                }
-            } else {
-                self.marquee = None;
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        if bg.drag_started() {
+            let stamp = self.tab().selection.stamp();
+            let press = ui.input(|i| i.pointer.press_origin()).or(pointer);
+            self.marquee = press.map(|p| Marquee { tab: self.active, start: p - shown.origin(), hits: vec![], stamp });
+        }
+        if self.marquee.as_ref().is_some_and(|m| m.tab == self.active) {
+            match pointer.filter(|_| bg.dragged()) {
+                Some(now) => self.drag_marquee(ui, &shown, now),
+                None => self.marquee = None,
             }
+        } else if let Some(p) = pointer.filter(|&p| shown.rect.contains(p) && DragAndDrop::has_payload_of_type::<DragPaths>(ui.ctx())) {
+            self.edge_scroll(ui, &shown, p.y, 36.0);
+        }
+    }
+
+    fn drag_marquee(&mut self, ui: &egui::Ui, shown: &Shown, now: Pos2) {
+        let Some(m) = &mut self.marquee else { return };
+        let r = Rect::from_two_pos(m.start, now - shown.origin());
+        let accent = self.accent;
+        ui.painter_at(shown.rect).rect(r.translate(shown.origin()), 2.0, accent.gamma_multiply(0.15), Stroke::new(1.0_f32, accent), egui::StrokeKind::Inside);
+        let t = &mut self.tabs[m.tab];
+        let hits: Vec<usize> = shown.hits(r).into_iter().map(|row| t.view[row]).collect();
+        // Liste yenilenip seçim kurulduysa damga da değişmiştir
+        if hits != m.hits || t.selection.stamp() != m.stamp {
+            if !ui.input(|i| i.modifiers.ctrl) {
+                t.selection.clear();
+            }
+            t.selection.extend(hits.iter().copied());
+            if let Some(&last) = hits.last() {
+                t.cursor = Some(last);
+            }
+            m.hits = hits;
+            m.stamp = t.selection.stamp();
+        }
+        self.edge_scroll(ui, shown, now.y, 12.0);
+    }
+
+    /// Sürüklerken liste kenarında kendiliğinden kaydırır
+    fn edge_scroll(&mut self, ui: &egui::Ui, shown: &Shown, y: f32, zone: f32) {
+        let dt = ui.input(|i| i.stable_dt).min(0.05);
+        let to = (shown.scroll + edge_speed(y, shown.rect.y_range(), zone) * dt).clamp(0.0, shown.max_scroll);
+        if to != shown.scroll {
+            self.tab().restore_scroll = Some(to);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -256,5 +326,22 @@ impl App {
             t.cursor = None;
             t.view_dirty = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_scroll_speeds_up_towards_the_edge() {
+        let list = egui::Rangef::new(100.0, 500.0);
+        let v = |y| edge_speed(y, list, 36.0);
+        assert_eq!(v(300.0), 0.0);
+        assert!(v(110.0) < v(130.0) && v(130.0) < 0.0);
+        assert!(v(490.0) > v(470.0) && v(470.0) > 0.0);
+        assert_eq!(v(-5000.0), -v(5000.0));
+        // Çok kısa listede iki kenar birbirine karışmaz
+        assert_eq!(edge_speed(110.0, egui::Rangef::new(100.0, 120.0), 36.0), 0.0);
     }
 }

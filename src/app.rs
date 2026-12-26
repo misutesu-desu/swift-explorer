@@ -46,8 +46,10 @@ use actions::*;
 use config::*;
 use dialogs::ConflictDialog;
 use file_ops::*;
+use details::*;
 use files::*;
 use glyphs::*;
+use grid::*;
 use keys::*;
 use lookup::*;
 use menus::*;
@@ -317,9 +319,7 @@ pub struct App {
     inject_release: Option<Pos2>,
     accent: Color32,
     zoom_acc: f32,
-    /// Seçim dikdörtgeninin başladığı sekme ve nokta
-    marquee: Option<(usize, Pos2)>,
-    item_rects: Vec<(usize, Rect)>,
+    marquee: Option<Marquee>,
     silent_jobs: Vec<usize>,
     saved_config: String,
     last_autosave: Instant,
@@ -478,7 +478,6 @@ impl App {
             accent,
             zoom_acc: 0.0,
             marquee: None,
-            item_rects: vec![],
             silent_jobs: vec![],
             saved_config: String::new(),
             last_autosave: Instant::now(),

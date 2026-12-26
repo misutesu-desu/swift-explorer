@@ -36,11 +36,26 @@ impl Lines {
     pub(super) fn of_item(&self, row: usize) -> usize {
         self.groups.iter().find(|g| g.1 <= row && row < g.1 + g.2).map_or(row, |g| g.0 + 1 + row - g.1)
     }
+
+    /// İçerik koordinatında verilen dikey aralığa değen öğeler
+    pub(super) fn between(&self, y: egui::Rangef, row_h: f32, head_h: f32) -> Vec<usize> {
+        let whole = [(0, 0, self.len)];
+        let (groups, head_h) = if self.groups.is_empty() { (&whole[..], 0.0) } else { (&self.groups[..], head_h) };
+        let mut top = 0.0;
+        let mut out = Vec::new();
+        for &(_, start, len) in groups {
+            top += head_h;
+            let line = |v: f32| (v.max(0.0) as usize).min(len);
+            out.extend(start + line((y.min - top) / row_h)..start + line(((y.max - top) / row_h).ceil()));
+            top += len as f32 * row_h;
+        }
+        out
+    }
 }
 
 impl App {
-    pub(super) fn details_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, cut_paths, dir_sizes, sort, asc, item_rects, shell_menu, shell_wanted, hidden_shell, .. } = self;
+    pub(super) fn details_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> Shown {
+        let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, cut_paths, dir_sizes, sort, asc, shell_menu, shell_wanted, hidden_shell, .. } = self;
         let (sort, asc, show_ext, accent) = (*sort, *asc, *show_ext, *accent);
         let t = &mut tabs[*active];
         let in_search = t.search.is_some();
@@ -202,7 +217,6 @@ impl App {
                     });
 
                     let resp = row.response();
-                    item_rects.push((idx, resp.rect));
                     if t.cursor == Some(idx) && !selected && t.selection.is_empty() {
                         painter.rect_stroke(resp.rect.shrink(1.0), 4.0, Stroke::new(1.0_f32, focus_line), egui::StrokeKind::Inside);
                     }
@@ -223,6 +237,7 @@ impl App {
             });
 
         t.scrolled(out.state.offset.y);
+        let shown = Shown::new(&out, Rows::Lines { lines, row_h: row_h + gap, head_h: HEAD_H + gap });
         if let Some(label) = toggle_group {
             if !t.collapsed_groups.remove(&label) {
                 t.collapsed_groups.insert(label);
@@ -236,6 +251,7 @@ impl App {
             *renaming = None;
             self.commit_rename(p, text);
         }
+        shown
     }
 }
 
@@ -255,5 +271,18 @@ mod tests {
         for r in 0..5 {
             assert_eq!(l.at(l.of_item(r)), Line::Item(r));
         }
+    }
+
+    #[test]
+    fn vertical_range_finds_rows_that_are_not_drawn() {
+        let r = egui::Rangef::new;
+        let plain = Lines::new(1000, std::iter::empty());
+        assert_eq!(plain.between(r(25.0, 41.0), 10.0, 0.0), [2, 3, 4]);
+        assert_eq!(plain.between(r(-50.0, 5.0), 10.0, 0.0), [0]);
+        assert_eq!(plain.between(r(9985.0, 20000.0), 10.0, 0.0), [998, 999]);
+        // Başlık 0-20, öğeler 20-40, başlık 40-60, öğeler 60-90
+        let l = Lines::new(5, [(0, 2), (2, 3)].into_iter());
+        assert_eq!(l.between(r(35.0, 65.0), 10.0, 20.0), [1, 2]);
+        assert_eq!(l.between(r(42.0, 55.0), 10.0, 20.0), [] as [usize; 0]);
     }
 }
