@@ -3,6 +3,8 @@
 use super::*;
 
 const MAX_TOASTS: usize = 4;
+/// Daha kısa süren iş kart göstermez, yoksa her yapıştırmada bir kart yanıp söner
+const CARD_DELAY: Duration = Duration::from_millis(300);
 
 pub(super) struct Toast {
     text: String,
@@ -109,19 +111,20 @@ impl App {
         if self.toasts.iter().any(|t| t.left.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        let jobs: Vec<Arc<Job>> = self.jobs.iter().filter(|j| j.started.elapsed() >= CARD_DELAY).cloned().collect();
         if let Some(hwnd) = self.hwnd {
-            if let Some(progress) = self.taskbar.update(&self.jobs) {
+            if let Some(progress) = self.taskbar.update(&jobs) {
                 win::taskbar_progress(hwnd, progress);
             }
         }
-        if self.jobs.is_empty() && self.toasts.is_empty() {
+        if jobs.is_empty() && self.toasts.is_empty() {
             return;
         }
         let accent = self.accent;
         let (mut closed, mut undo) = (None, false);
         egui::Area::new(egui::Id::new("overlays")).anchor(Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -40.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             ui.set_max_width(380.0);
-            for job in &self.jobs {
+            for job in &jobs {
                 egui::Frame::popup(ui.style()).inner_margin(12).show(ui, |ui| {
                     ui.set_width(360.0);
                     let total = job.total.load(Relaxed);
