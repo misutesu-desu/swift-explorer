@@ -139,14 +139,14 @@ impl App {
                         // Görsel
                         let img_rect = Rect::from_min_size(rect.min + egui::vec2((tile_w - size) / 2.0, 8.0), Vec2::splat(size));
                         let thumb = e.thumbnail;
-                        let (key, icon_only) = if thumb { (format!("t{px}:{}", e.path.display()), false) } else { (icon_key(&e.path, e.is_dir, &e.ext, px, e.plain_dir), true) };
+                        let key = if thumb { format!("t{px}:{}", e.path.display()) } else { icon_key(&e.path, e.is_dir, &e.ext, px, e.plain_dir) };
                         let dim = e.hidden || cutting && cut_paths.contains(&e.path);
                         let tint = if dim { Color32::from_white_alpha(130) } else { Color32::WHITE };
-                        match images.get(&key, &e.path, px, icon_only) {
+                        match images.get(&key, &e.path, px, thumb.then_some((e.modified, e.size))) {
                             Img::Ready(tex) => {
                                 let r = fit_rect(tex.size_vec2(), img_rect);
                                 painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
-                                if thumb && !icon_only {
+                                if thumb {
                                     painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::from_black_alpha(40)), egui::StrokeKind::Outside);
                                 }
                             }
@@ -154,7 +154,7 @@ impl App {
                             // Küçük resim gecikirse dosyanın türünün simgesi gösterilir
                             Img::Pending(since) if thumb => {
                                 if waited_long(&ctx, since) {
-                                    match images.get(&icon_key(&e.path, false, &e.ext, px, false), &e.path, px, true) {
+                                    match images.get(&icon_key(&e.path, false, &e.ext, px, false), &e.path, px, None) {
                                         Img::Ready(tex) => {
                                             painter.image(tex.id(), fit_rect(tex.size_vec2(), img_rect), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
                                         }

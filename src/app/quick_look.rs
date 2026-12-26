@@ -129,7 +129,7 @@ impl App {
             Some(PreviewData::Binary) if e.thumbnail => {
                 let ppp = ui.ctx().pixels_per_point();
                 let px = image_px(body.size().max_elem() * ppp);
-                match self.images.get(&format!("t{px}:{}", e.path.display()), &e.path, px, false) {
+                match self.images.get(&format!("t{px}:{}", e.path.display()), &e.path, px, Some((e.modified, e.size))) {
                     Img::Ready(tex) => {
                         let r = image_rect(tex.size_vec2() / ppp, body);
                         ui.painter().image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);

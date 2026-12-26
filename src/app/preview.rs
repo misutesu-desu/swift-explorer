@@ -114,11 +114,11 @@ impl App {
             let path = entry.as_ref().map_or(cur_path, |e| e.path.clone());
             let px = icon_px(ui.ctx(), 200.0);
             let (is_dir, ext, plain) = entry.as_ref().map(|e| (e.is_dir, e.ext.clone(), e.plain_dir)).unwrap_or((true, String::new(), false));
-            let thumb = entry.as_ref().is_some_and(|e| e.thumbnail);
-            let key = if thumb { format!("t{px}:{}", path.display()) } else { icon_key(&path, is_dir, &ext, px, plain) };
+            let thumb = entry.as_ref().filter(|e| e.thumbnail).map(|e| (e.modified, e.size));
+            let key = if thumb.is_some() { format!("t{px}:{}", path.display()) } else { icon_key(&path, is_dir, &ext, px, plain) };
             ui.vertical_centered(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(260.0), 200.0), Sense::hover());
-                if let Img::Ready(tex) = self.images.get(&key, &path, px, !thumb) {
+                if let Img::Ready(tex) = self.images.get(&key, &path, px, thumb) {
                     let r = fit_rect(tex.size_vec2(), rect);
                     ui.painter().image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
@@ -155,7 +155,7 @@ impl App {
                 }
                 row(crate::i18n::t("Konum"), e.path.parent().map(|p| p.display().to_string()).unwrap_or_default());
             });
-            if thumb || (!e.is_dir && e.size == 0) {
+            if thumb.is_some() || (!e.is_dir && e.size == 0) {
                 return;
             }
             self.load_preview(&e);

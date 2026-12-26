@@ -51,7 +51,7 @@ pub(super) fn glyph_job(ui: &egui::Ui, glyph: &str, glyph_color: Option<Color32>
 pub(super) fn draw_icon(painter: &egui::Painter, images: &mut ImageCache, path: &Path, is_dir: bool, ext: &str, rect: Rect) {
     let px = icon_px(painter.ctx(), rect.width());
     let key = icon_key(path, is_dir, ext, px, false);
-    match images.get(&key, path, px, true) {
+    match images.get(&key, path, px, None) {
         Img::Ready(tex) => {
             painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
@@ -163,7 +163,7 @@ pub(super) fn paint_icon(ui: &mut egui::Ui, images: &mut ImageCache, path: &Path
     let px = icon_px(ui.ctx(), size);
     let key = icon_key(path, is_dir, ext, px, plain_dir);
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    match images.get(&key, path, px, true) {
+    match images.get(&key, path, px, None) {
         Img::Ready(tex) => {
             ui.painter().image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }

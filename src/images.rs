@@ -45,6 +45,9 @@ impl Queue {
     }
 }
 
+/// Dosyanın değiştirilme zamanı ve boyutu
+pub type Version = (Option<std::time::SystemTime>, u64);
+
 type Done = (String, Option<egui::ColorImage>);
 type EarlyKey = (PathBuf, i32, bool);
 
@@ -194,6 +197,49 @@ struct Slot {
     img: Img,
     /// En son istendiği kare
     used: u64,
+    /// Son isteğin yapıldığı sürüm, simgelerde boş. İstek kuyruktan atıldıysa None.
+    version: Option<Version>,
+    /// `version` sürümünün en son istendiği kare
+    matched: u64,
+    /// Başka bir listenin istediği, yeniden çizim beklenen eski sürüm
+    older: Option<Version>,
+    /// İstek kuyrukta ya da üretiliyor. O sırada `img` eski görüntüyü göstermeyi sürdürür.
+    loading: bool,
+}
+
+impl Slot {
+    fn new(version: Version, frame: u64) -> Slot {
+        Slot { img: Img::Pending(Instant::now()), used: frame, version: Some(version), matched: frame, older: None, loading: true }
+    }
+
+    /// Görüntü `version` için yeniden üretilmeli mi; öyleyse isteği yapılmış sayar.
+    /// Üretim sürerken yenisi istenmez, bitince sürüm hâlâ farklıysa sonraki karede istenir.
+    fn renew(&mut self, version: Version, frame: u64) -> bool {
+        if self.version == Some(version) {
+            self.matched = frame;
+            return false;
+        }
+        if self.loading {
+            return false;
+        }
+        // Aynı dosyayı gösteren iki listeden biri henüz yenilenmemiş olabilir. Eski sürüm ancak
+        // yenisini isteyen kalmayınca üretilir, yoksa iki liste görüntüyü sırayla yeniletirdi.
+        if self.version.is_some_and(|v| version < v) && self.matched + 1 >= frame {
+            if self.older.replace(version) != Some(version) {
+                repaint();
+            }
+            return false;
+        }
+        (self.version, self.matched, self.older, self.loading) = (Some(version), frame, None, true);
+        true
+    }
+
+    /// Kuyruktan atılan istek. Gösterilecek eski görüntü yoksa false döner.
+    fn cancel(&mut self) -> bool {
+        self.version = None;
+        self.loading = false;
+        !matches!(self.img, Img::Pending(_))
+    }
 }
 
 /// Arka plan iş parçacıklarında ikon/küçük resim üretip doku olarak önbelleğe alır.
@@ -228,22 +274,31 @@ impl ImageCache {
         }
     }
 
-    pub fn get(&mut self, key: &str, path: &Path, size: i32, icon_only: bool) -> Img {
-        if let Some(t) = self.textures.get_mut(key) {
-            self.reorder |= !icon_only && t.used + 1 < self.frame && matches!(t.img, Img::Pending(_));
+    /// `thumb` küçük resmi istenen dosyanın sürümü, None simge ister
+    pub fn get(&mut self, key: &str, path: &Path, size: i32, thumb: Option<Version>) -> Img {
+        let icon_only = thumb.is_none();
+        let version = thumb.unwrap_or_default();
+        let img = if let Some(t) = self.textures.get_mut(key) {
+            self.reorder |= !icon_only && t.used + 1 < self.frame && t.loading;
             t.used = self.frame;
-            return t.img.clone();
-        }
-        let pending = Img::Pending(Instant::now());
-        self.textures.insert(key.to_string(), Slot { img: pending.clone(), used: self.frame });
-        if self.take_early(key, path, size, icon_only) {
-            return pending;
-        }
+            if !t.renew(version, self.frame) {
+                return t.img.clone();
+            }
+            t.img.clone()
+        } else {
+            let slot = Slot::new(version, self.frame);
+            let img = slot.img.clone();
+            self.textures.insert(key.to_string(), slot);
+            if self.take_early(key, path, size, icon_only) {
+                return img;
+            }
+            img
+        };
         let (m, cv) = &*self.queue;
         m.lock().unwrap().push(Req { key: key.to_string(), path: path.to_path_buf(), size, icon_only });
         // Tek uyandırma, küçük resim alamayan simge iş parçacığına denk gelebilir
         cv.notify_all();
-        pending
+        img
     }
 
     /// Açılışta önceden istenmiş bir görüntüyse onu kullanır; hazırsa bir sonraki
@@ -279,7 +334,9 @@ impl ImageCache {
         let Queue { icons, thumbs } = &mut *q;
         for list in [icons, thumbs] {
             list.retain(|r| {
-                self.textures.remove(&r.key);
+                if self.textures.get_mut(&r.key).is_some_and(|s| !s.cancel()) {
+                    self.textures.remove(&r.key);
+                }
                 r.key.is_empty()
             });
         }
@@ -292,12 +349,18 @@ impl ImageCache {
             let (textures, frame) = (&self.textures, self.frame);
             self.queue.0.lock().unwrap().defer_thumbs(|r| textures.get(&r.key).is_some_and(|s| s.used + 1 >= frame));
         }
+        let mut replaced = false;
         while let Ok((key, img)) = self.rx.try_recv() {
             let img = match img {
                 Some(i) => Img::Ready(self.texture_for(ctx, &key, i)),
                 None => Img::Failed,
             };
-            self.textures.insert(key, Slot { img, used: self.frame });
+            let Some(slot) = self.textures.get_mut(&key) else { continue };
+            replaced |= matches!(slot.img, Img::Ready(_));
+            (slot.img, slot.used, slot.loading) = (img, self.frame, false);
+        }
+        if replaced {
+            self.prune_unique();
         }
         if self.unique_bytes > BUDGET_BYTES {
             self.evict();
@@ -324,7 +387,7 @@ impl ImageCache {
     /// En uzun süredir çizilmeyenleri bütçenin %75'ine inene dek bırakır
     fn evict(&mut self) {
         let mut order: Vec<(u64, String)> =
-            self.textures.iter().filter(|(_, s)| s.used < self.frame.saturating_sub(1) && !matches!(s.img, Img::Pending(_))).map(|(k, s)| (s.used, k.clone())).collect();
+            self.textures.iter().filter(|(_, s)| s.used < self.frame.saturating_sub(1) && !s.loading).map(|(k, s)| (s.used, k.clone())).collect();
         order.sort_unstable();
         let target = BUDGET_BYTES / 4 * 3;
         for chunk in order.chunks(64) {
@@ -375,6 +438,44 @@ mod tests {
         let mut q = queue(&[("i1", true), ("t1", false), ("i2", true), ("t2", false)]);
         assert_eq!(drain(&mut q, true), ["i2", "i1"]);
         assert_eq!(drain(&mut q, false), ["t2", "t1"]);
+    }
+
+    /// Üretilmiş bir küçük resim
+    fn ready(version: Version, frame: u64) -> Slot {
+        let tex = egui::Context::default().load_texture("t", egui::ColorImage::example(), egui::TextureOptions::LINEAR);
+        Slot { img: Img::Ready(tex), loading: false, ..Slot::new(version, frame) }
+    }
+
+    fn at(secs: u64) -> Version {
+        (Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)), 10)
+    }
+
+    #[test]
+    fn an_edited_file_keeps_its_old_thumbnail_until_the_new_one_is_made() {
+        let mut s = ready(at(1), 1);
+        assert!(!s.renew(at(1), 2));
+        assert!(s.renew(at(2), 3));
+        assert!(matches!(s.img, Img::Ready(_)));
+        // Üretilirken dosya yine değişirse ikinci istek öncekinin bitmesini bekler
+        assert!(!s.renew(at(3), 4));
+        s.loading = false;
+        assert!(s.renew(at(3), 5));
+        // Klasör değişince atılan istek yeniden yapılır, eski görüntü durur
+        assert!(s.cancel());
+        assert!(s.renew(at(3), 6));
+        assert!(!Slot::new(at(1), 1).cancel());
+    }
+
+    #[test]
+    fn two_lists_with_different_versions_do_not_take_turns() {
+        let mut s = ready(at(2), 1);
+        for frame in 2..5 {
+            assert!(!s.renew(at(1), frame));
+            assert!(!s.renew(at(2), frame));
+        }
+        // Dosyanın eski hâli geri konduysa yenisini isteyen kalmaz
+        assert!(!s.renew(at(1), 5));
+        assert!(s.renew(at(1), 6));
     }
 
     #[test]
