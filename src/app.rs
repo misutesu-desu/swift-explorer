@@ -55,6 +55,7 @@ use lookup::*;
 use menus::*;
 use overlays::*;
 use password::PasswordOutcome;
+use preview::*;
 use sidebar::*;
 use tab_strip::*;
 use theme::*;
@@ -210,11 +211,6 @@ struct Renaming {
     path: PathBuf,
     text: String,
     first: bool,
-}
-
-struct Preview {
-    path: Option<PathBuf>,
-    data: Arc<Mutex<Option<(PathBuf, PreviewData)>>>,
 }
 
 pub struct App {
@@ -453,7 +449,7 @@ impl App {
             toasts: vec![],
             taskbar: TaskbarJobs::default(),
             drag_volume: Default::default(),
-            preview: Preview { path: None, data: Arc::new(Mutex::new(None)) },
+            preview: Preview::default(),
             paste_prev: false,
             last_title: String::new(),
             images: ImageCache::new(&ctx),

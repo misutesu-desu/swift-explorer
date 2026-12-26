@@ -49,7 +49,7 @@ impl App {
                                 }
                             }
                             self.renaming = None;
-                            self.preview = Preview { path: None, data: Arc::new(Mutex::new(None)) };
+                            self.preview = Preview::default();
                             self.reset_subdirs();
                             self.lookups.restart(ctx);
                             self.recent.retain(|path| !outcome.hide_recent.contains(path));
