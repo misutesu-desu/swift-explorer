@@ -2,13 +2,17 @@
 //! yerel sağ tık menüsü, uygulamadan dışarı sürükle-bırak ve vurgu rengi.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use windows::core::{implement, Interface, HRESULT, HSTRING, PCSTR, PCWSTR, PSTR, PWSTR};
 use windows::Win32::Foundation::{
-    BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, LPARAM, LRESULT, POINT, RECT,
+    BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
     SIZE, S_OK, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetColorizationColor, DwmSetWindowAttribute, DWMWA_CLOAK};
@@ -18,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, IDataObject, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Ole::{DoDragDrop, IDropSource, IDropSource_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE};
+use windows::Win32::System::Ole::{DoDragDrop, OleInitialize, OleUninitialize, IDropSource, IDropSource_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
@@ -34,9 +38,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, SW_SHOWNORMAL, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, WM_NCHITTEST, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_MENUSELECT,
     CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, CBT_CREATEWNDW, HCBT_CREATEWND, HHOOK, WH_CBT, WS_CHILD,
-    WM_CREATE, WM_SHOWWINDOW,
+    WM_CREATE, WM_SHOWWINDOW, AllowSetForegroundWindow, DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, ASFW_ANY,
+    MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 
 pub use crate::images::{ImageCache, Img};
 
@@ -400,15 +405,15 @@ pub struct ShellEntry {
 }
 
 /// Okunmuş menü. Öğe çalıştırılana kadar Windows'un menü nesnesi canlı tutulur.
-pub struct ShellMenu {
+/// Yalnızca menü iş parçacığında yaşar.
+struct OpenMenu {
     cm: IContextMenu,
     menu: HMENU,
     _arr: IShellItemArray,
     _pidls: Pidls,
-    pub items: Vec<ShellEntry>,
 }
 
-impl Drop for ShellMenu {
+impl Drop for OpenMenu {
     fn drop(&mut self) {
         unsafe {
             let _ = DestroyMenu(self.menu);
@@ -437,17 +442,21 @@ fn menu_text(raw: &str) -> String {
     out.trim().to_string()
 }
 
-impl ShellMenu {
-    /// Seçili öğelerin Windows menüsünü okur; göstermez
-    pub fn query(paths: &[PathBuf], ctx: &egui::Context) -> Option<ShellMenu> {
+impl OpenMenu {
+    /// Seçili öğelerin Windows menüsünü okur; göstermez. `stale` true dönerse sonuç artık
+    /// istenmiyordur ve alt menülerle ikonlar boşuna okunmaz.
+    fn query(paths: &[PathBuf], ctx: &egui::Context, stale: &dyn Fn() -> bool) -> Option<(OpenMenu, Vec<ShellEntry>)> {
         unsafe {
             let (arr, pidls) = item_array(paths)?;
             let cm: IContextMenu = arr.BindToHandler(None, &BHID_SFUIObject).ok()?;
             let menu = CreatePopupMenu().ok()?;
-            let mut sm = ShellMenu { cm, menu, _arr: arr, _pidls: pidls, items: Vec::new() };
-            sm.cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL).ok()?;
-            sm.items = sm.read(menu, ctx, 0);
-            Some(sm)
+            let open = OpenMenu { cm, menu, _arr: arr, _pidls: pidls };
+            open.cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL).ok()?;
+            if stale() {
+                return None;
+            }
+            let items = open.read(menu, ctx, 0);
+            Some((open, items))
         }
     }
 
@@ -522,13 +531,11 @@ impl ShellMenu {
     }
 
     /// Okunan öğelerden birini çalıştırır
-    pub fn invoke(&self, hwnd: isize, id: u32) -> MenuResult {
+    fn invoke(&self, hwnd: isize, id: u32, pt: POINT) -> MenuResult {
         unsafe {
             if self.verb(id).is_some_and(|v| v.eq_ignore_ascii_case("rename")) {
                 return MenuResult::Rename;
             }
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
             let cmd = (id - 1) as usize;
             let info = CMINVOKECOMMANDINFOEX {
                 cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
@@ -543,6 +550,293 @@ impl ShellMenu {
             let _ = self.cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO);
             MenuResult::Invoked
         }
+    }
+}
+
+/// Menü öğelerinin arayüze görünen hali
+pub enum MenuItems<'a> {
+    Loading,
+    Ready(&'a [ShellEntry]),
+    /// Okunamadı ya da süresi doldu
+    Missing,
+}
+
+type QueryFn = fn(&[PathBuf], &egui::Context, &dyn Fn() -> bool) -> Option<(OpenMenu, Vec<ShellEntry>)>;
+
+/// Bundan uzun süren sorguda bir uzantı asılmış sayılır
+const QUERY_LIMIT: Duration = Duration::from_secs(5);
+/// Çalıştırılan komut kendi penceresini açıp bekletebilir; yeni sorgu onu bundan fazla beklemez
+const INVOKE_LIMIT: Duration = Duration::from_millis(500);
+
+enum Command {
+    Query { seq: u64, paths: Vec<PathBuf> },
+    Invoke { seq: u64, id: u32, hwnd: isize, pt: POINT },
+    Release,
+}
+
+enum Reply {
+    Menu { seq: u64, items: Option<Vec<ShellEntry>> },
+    Rename,
+}
+
+#[derive(Clone, Copy)]
+enum Task {
+    Query(u64),
+    Invoke,
+}
+
+#[derive(Default)]
+struct Inbox {
+    commands: VecDeque<Command>,
+    busy: Option<(Instant, Task)>,
+    retired: bool,
+}
+
+impl Inbox {
+    /// Bekleyen sorgu ve bırakma yeni komutla geçersizleşir. Çalıştırma isteği kullanıcının
+    /// tıklamasıdır, hep yerine getirilir.
+    fn push(&mut self, command: Command) {
+        if !matches!(command, Command::Invoke { .. }) {
+            self.drop_queries();
+        }
+        self.commands.push_back(command);
+    }
+
+    fn drop_queries(&mut self) {
+        self.commands.retain(|c| matches!(c, Command::Invoke { .. }));
+    }
+
+    fn next(&mut self) -> Option<Command> {
+        let command = self.commands.pop_front();
+        self.busy = match &command {
+            Some(Command::Query { seq, .. }) => Some((Instant::now(), Task::Query(*seq))),
+            Some(Command::Invoke { .. }) => Some((Instant::now(), Task::Invoke)),
+            _ => None,
+        };
+        command
+    }
+
+    /// Süren sorgunun yerini yeni bir komut aldı
+    fn superseded(&self) -> bool {
+        self.retired || self.commands.iter().any(|c| !matches!(c, Command::Invoke { .. }))
+    }
+}
+
+struct Shared {
+    inbox: Mutex<Inbox>,
+    /// Gelen kutusu değişince kurulan olay; HANDLE Send olmadığından sayı olarak tutulur
+    wake: isize,
+}
+
+impl Shared {
+    fn update(&self, f: impl FnOnce(&mut Inbox)) {
+        f(&mut self.inbox.lock().unwrap());
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(self.wake as _) };
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.wake as _) };
+    }
+}
+
+/// Menü iş parçacığının tutamacı. Bırakılınca iş parçacığı elindeki işi ve bekleyen
+/// çalıştırma isteklerini bitirip kapanır.
+struct Worker(Arc<Shared>);
+
+impl Worker {
+    fn spawn(ctx: egui::Context, tx: Sender<Reply>, query: QueryFn) -> Worker {
+        let wake = unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) } as isize;
+        let shared = Arc::new(Shared { inbox: Mutex::default(), wake });
+        let s = shared.clone();
+        std::thread::spawn(move || unsafe {
+            let _ = OleInitialize(None);
+            serve(&s, &ctx, &tx, query);
+            OleUninitialize();
+        });
+        Worker(shared)
+    }
+
+    /// Şu anki iş, süresini aştıysa
+    fn stuck(&self, query_limit: Duration) -> Option<Task> {
+        let (since, task) = self.0.inbox.lock().unwrap().busy?;
+        let limit = if let Task::Query(_) = task { query_limit } else { INVOKE_LIMIT };
+        (since.elapsed() > limit).then_some(task)
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.0.update(|i| {
+            i.drop_queries();
+            i.retired = true;
+        });
+    }
+}
+
+/// Menü iş parçacığının döngüsü. COM nesneleri ve kabuk uzantılarının pencereleri bu iş
+/// parçacığına bağlıdır, bu yüzden istek beklerken pencere mesajları da dağıtılır.
+unsafe fn serve(shared: &Shared, ctx: &egui::Context, tx: &Sender<Reply>, query: QueryFn) {
+    let mut open: Option<(u64, OpenMenu)> = None;
+    loop {
+        loop {
+            let Some(command) = shared.inbox.lock().unwrap().next() else { break };
+            match command {
+                Command::Query { seq, paths } => {
+                    open = None;
+                    let stale = || shared.inbox.lock().unwrap().superseded();
+                    let items = query(&paths, ctx, &stale).map(|(menu, items)| {
+                        open = Some((seq, menu));
+                        items
+                    });
+                    let _ = tx.send(Reply::Menu { seq, items });
+                    ctx.request_repaint();
+                }
+                Command::Invoke { seq, id, hwnd, pt } => {
+                    if let Some((_, menu)) = open.as_ref().filter(|(s, _)| *s == seq) {
+                        if let MenuResult::Rename = menu.invoke(hwnd, id, pt) {
+                            let _ = tx.send(Reply::Rename);
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+                Command::Release => open = None,
+            }
+        }
+        if shared.inbox.lock().unwrap().retired {
+            return;
+        }
+        MsgWaitForMultipleObjectsEx(Some(&[HANDLE(shared.wake as *mut c_void)]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+enum State {
+    Idle,
+    Loading,
+    Ready(Vec<ShellEntry>),
+    Missing,
+}
+
+/// Sağ tık menüsündeki uygulama öğeleri. Kabuk uzantıları yavaş olabildiği ya da
+/// asılabildiği için menü ayrı bir iş parçacığında okunur ve orada çalıştırılır.
+pub struct ShellMenu {
+    ctx: egui::Context,
+    worker: Option<Worker>,
+    tx: Sender<Reply>,
+    rx: Receiver<Reply>,
+    seq: u64,
+    paths: Vec<PathBuf>,
+    state: State,
+    query: QueryFn,
+    query_limit: Duration,
+}
+
+impl ShellMenu {
+    pub fn new(ctx: &egui::Context) -> ShellMenu {
+        ShellMenu::with(ctx, OpenMenu::query, QUERY_LIMIT)
+    }
+
+    fn with(ctx: &egui::Context, query: QueryFn, query_limit: Duration) -> ShellMenu {
+        let (tx, rx) = channel();
+        ShellMenu { ctx: ctx.clone(), worker: None, tx, rx, seq: 0, paths: Vec::new(), state: State::Idle, query, query_limit }
+    }
+
+    fn post(&mut self, command: Command) {
+        let worker = self.worker.get_or_insert_with(|| Worker::spawn(self.ctx.clone(), self.tx.clone(), self.query));
+        worker.0.update(|i| i.push(command));
+    }
+
+    /// Seçili öğelerin menüsünü ister; aynı seçim için yeniden sormaz
+    pub fn request(&mut self, paths: Vec<PathBuf>) {
+        if !matches!(self.state, State::Idle) && self.paths == paths {
+            return;
+        }
+        self.paths = paths;
+        self.send_query();
+    }
+
+    fn send_query(&mut self) {
+        self.seq += 1;
+        self.state = State::Loading;
+        self.post(Command::Query { seq: self.seq, paths: self.paths.clone() });
+        self.watch();
+    }
+
+    /// Asılan iş parçacığı arayüzü uyandıramaz; beklerken arada bir bakılır
+    fn watch(&self) {
+        self.ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    /// Menü kapandı: sonuç artık istenmiyor, Windows'un menü nesnesi bırakılır
+    pub fn release(&mut self) {
+        if !matches!(self.state, State::Idle) {
+            self.state = State::Idle;
+            self.paths.clear();
+            if self.worker.is_some() {
+                self.post(Command::Release);
+            }
+        }
+    }
+
+    /// Gelen sonuçları alır, asılan iş parçacığını değiştirir. Çalıştırılan öğe yeniden
+    /// adlandırma ise true döner.
+    pub fn poll(&mut self) -> bool {
+        let mut rename = false;
+        for reply in self.rx.try_iter() {
+            match reply {
+                Reply::Menu { seq, items } => {
+                    if seq == self.seq && matches!(self.state, State::Loading) {
+                        self.state = items.map_or(State::Missing, State::Ready);
+                    }
+                }
+                Reply::Rename => rename = true,
+            }
+        }
+        if matches!(self.state, State::Loading) {
+            match self.worker.as_ref().and_then(|w| w.stuck(self.query_limit)) {
+                Some(Task::Query(seq)) if seq == self.seq => {
+                    self.worker = None;
+                    self.state = State::Missing;
+                }
+                Some(_) => {
+                    self.worker = None;
+                    self.send_query();
+                }
+                None => self.watch(),
+            }
+        }
+        rename
+    }
+
+    /// `path` için açılan menünün öğeleri. Seçim bu karede değiştiyse eldeki liste
+    /// eski seçimindir, gösterilmez.
+    pub fn items(&self, path: &Path) -> MenuItems<'_> {
+        match &self.state {
+            State::Ready(items) if self.paths.iter().any(|p| p == path) => MenuItems::Ready(items),
+            State::Missing if self.paths.iter().any(|p| p == path) => MenuItems::Missing,
+            _ => MenuItems::Loading,
+        }
+    }
+
+    pub fn entries(&self) -> &[ShellEntry] {
+        if let State::Ready(items) = &self.state { items } else { &[] }
+    }
+
+    /// Okunan öğelerden birini menü iş parçacığında çalıştırır
+    pub fn invoke(&mut self, hwnd: isize, id: u32) {
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+            // Öne geçme hakkı son girdiyi alan süreçtedir; komutun başlattığı programa da verilir
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+        self.post(Command::Invoke { seq: self.seq, id, hwnd, pt });
     }
 }
 
@@ -615,15 +909,30 @@ mod tests {
         assert_eq!(menu_text("  7-&Zip "), "7-Zip");
     }
 
+    /// Arayüz döngüsü gibi, yanıt gelene dek yoklar
+    fn wait(menu: &mut ShellMenu) {
+        let start = Instant::now();
+        while matches!(menu.state, State::Loading) {
+            assert!(start.elapsed() < Duration::from_secs(30), "yanıt gelmedi");
+            menu.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn reads_the_menu_of_a_file_without_built_in_commands() {
-        init_worker_thread();
         let dir = std::env::temp_dir().join(format!("swift-explorer-menu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
         std::fs::write(&file, "x").unwrap();
         let ctx = egui::Context::default();
-        let menu = ShellMenu::query(std::slice::from_ref(&file), &ctx).expect("menü okunamadı");
+        let mut menu = ShellMenu::with(&ctx, OpenMenu::query, Duration::from_secs(30));
+        menu.request(vec![dir.clone()]);
+        menu.request(vec![file.clone()]);
+        assert!(matches!(menu.items(&file), MenuItems::Loading));
+        wait(&mut menu);
+        assert!(matches!(menu.items(&file), MenuItems::Ready(_)), "menü okunamadı");
+        assert!(matches!(menu.items(&dir), MenuItems::Loading));
         fn walk(items: &[ShellEntry], depth: usize) {
             for e in items {
                 println!("{}{}  [{}] icon={}", "  ".repeat(depth), e.text, e.key, e.icon.is_some());
@@ -631,10 +940,71 @@ mod tests {
                 walk(&e.children, depth + 1);
             }
         }
-        walk(&menu.items, 0);
-        assert!(!menu.items.is_empty());
-        drop(menu);
+        walk(menu.entries(), 0);
+        assert!(!menu.entries().is_empty());
+        menu.release();
+        assert!(menu.entries().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_last_queued_query_runs() {
+        static GATE: Mutex<()> = Mutex::new(());
+        static ASKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        fn query(paths: &[PathBuf], _: &egui::Context, _: &dyn Fn() -> bool) -> Option<(OpenMenu, Vec<ShellEntry>)> {
+            ASKED.lock().unwrap().push(paths[0].clone());
+            drop(GATE.lock().unwrap());
+            None
+        }
+        let gate = GATE.lock().unwrap();
+        let mut menu = ShellMenu::with(&egui::Context::default(), query, Duration::from_secs(30));
+        menu.request(vec!["a".into()]);
+        while ASKED.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        menu.request(vec!["b".into()]);
+        menu.request(vec!["c".into()]);
+        drop(gate);
+        wait(&mut menu);
+        assert!(matches!(menu.items(Path::new("c")), MenuItems::Missing));
+        assert_eq!(*ASKED.lock().unwrap(), [PathBuf::from("a"), PathBuf::from("c")]);
+    }
+
+    #[test]
+    fn a_hung_query_does_not_block_the_next_one() {
+        static GATE: Mutex<()> = Mutex::new(());
+        static ANSWERED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        fn query(paths: &[PathBuf], _: &egui::Context, _: &dyn Fn() -> bool) -> Option<(OpenMenu, Vec<ShellEntry>)> {
+            if paths[0] == Path::new("hung") {
+                drop(GATE.lock().unwrap());
+            }
+            ANSWERED.lock().unwrap().push(paths[0].clone());
+            None
+        }
+        let gate = GATE.lock().unwrap();
+        let mut menu = ShellMenu::with(&egui::Context::default(), query, Duration::from_millis(100));
+        menu.request(vec!["hung".into()]);
+        wait(&mut menu);
+        assert!(matches!(menu.items(Path::new("hung")), MenuItems::Missing));
+        menu.request(vec!["b".into()]);
+        wait(&mut menu);
+        // Asılan sorgunun arkasında bekleyen istek de yeni iş parçacığına geçer
+        menu.request(vec!["hung".into()]);
+        std::thread::sleep(Duration::from_millis(20));
+        menu.request(vec!["c".into()]);
+        wait(&mut menu);
+        assert_eq!(*ANSWERED.lock().unwrap(), [PathBuf::from("b"), PathBuf::from("c")]);
+        drop(gate);
+    }
+
+    #[test]
+    fn a_click_survives_the_menu_closing() {
+        let mut inbox = Inbox::default();
+        inbox.push(Command::Invoke { seq: 1, id: 7, hwnd: 0, pt: POINT::default() });
+        inbox.push(Command::Release);
+        assert!(matches!(inbox.next(), Some(Command::Invoke { id: 7, .. })));
+        assert!(matches!(inbox.next(), Some(Command::Release)));
+        assert!(inbox.next().is_none());
     }
 
     /// Ön-çarpılmış pikselde hiçbir renk kanalı alfadan büyük olamaz; olursa

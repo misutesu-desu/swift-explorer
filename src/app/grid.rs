@@ -177,8 +177,7 @@ impl App {
                         });
                         if !(NATIVE_MENU && resp.secondary_clicked() && resp.ctx.input(|i| i.modifiers.shift)) {
                             let (p, d) = (e.path.clone(), e.is_dir);
-                            let shell_items = self.shell_menu.as_ref().and_then(|(_, m)| m.as_ref());
-                            resp.context_menu(|ui| item_menu(ui, &p, d, in_search, shell_items, &self.hidden_shell, &mut self.shell_wanted, actions));
+                            resp.context_menu(|ui| item_menu(ui, &p, d, in_search, self.shell_menu.items(&p), &self.hidden_shell, &mut self.shell_wanted, actions));
                         }
                     }
                 }

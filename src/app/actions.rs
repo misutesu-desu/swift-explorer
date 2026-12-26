@@ -300,18 +300,13 @@ impl App {
                 }
             }
             Action::ShellInvoke(id) => {
-                let menu = self.shell_menu.as_ref().and_then(|(_, m)| m.as_ref());
-                if let (Some(m), Some(hwnd)) = (menu, self.hwnd) {
-                    if let MenuResult::Rename = m.invoke(hwnd, id) {
-                        self.apply(Action::Rename);
-                    }
+                if let Some(hwnd) = self.hwnd {
+                    self.shell_menu.invoke(hwnd, id);
                 }
             }
             Action::EditShellMenu => {
-                if let Some((_, Some(m))) = &self.shell_menu {
-                    let items = m.items.iter().map(|e| (e.key.clone(), e.text.clone())).collect();
-                    self.dialog = Dialog::ShellItems(items);
-                }
+                let items = self.shell_menu.entries().iter().map(|e| (e.key.clone(), e.text.clone())).collect();
+                self.dialog = Dialog::ShellItems(items);
             }
             Action::ToggleSplit => {
                 if self.split.take().is_none() {

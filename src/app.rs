@@ -273,7 +273,7 @@ pub struct App {
     renaming: Option<Renaming>,
     undo: Vec<UndoOp>,
     /// Sağ tık menüsüne eklenen Windows menü öğeleri; menü açıkken seçili öğeler için okunur
-    shell_menu: Option<(Vec<PathBuf>, Option<shell::ShellMenu>)>,
+    shell_menu: shell::ShellMenu,
     /// Bu karede bir öğe menüsü çizildi
     shell_wanted: bool,
     hidden_shell: Vec<String>,
@@ -439,7 +439,7 @@ impl App {
             git_branch: (PathBuf::new(), None),
             split: None,
             focus: 0,
-            shell_menu: None,
+            shell_menu: shell::ShellMenu::new(&ctx),
             shell_wanted: false,
             hidden_shell: cfg.hidden_shell_items,
             undo: vec![],
@@ -659,6 +659,9 @@ impl eframe::App for App {
         let mut actions = Vec::new();
         self.shell_wanted = false;
         self.images.poll(ctx);
+        if self.shell_menu.poll() {
+            actions.push(Action::Rename);
+        }
         self.reveal_when_ready(ctx);
         if self.revealed {
             crate::update::confirm_started();
@@ -832,13 +835,9 @@ impl eframe::App for App {
             self.apply(a);
         }
         if self.shell_wanted {
-            let paths = self.tabs[self.active].selected_paths();
-            if self.shell_menu.as_ref().is_none_or(|(p, _)| *p != paths) {
-                let menu = shell::ShellMenu::query(&paths, ctx);
-                self.shell_menu = Some((paths, menu));
-            }
+            self.shell_menu.request(self.tabs[self.active].selected_paths());
         } else {
-            self.shell_menu = None;
+            self.shell_menu.release();
         }
 
         let t = &self.tabs[self.active];

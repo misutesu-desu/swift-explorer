@@ -11,7 +11,6 @@ pub(super) enum Line {
 impl App {
     pub(super) fn details_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, dir_sizes, sort, asc, item_rects, shell_menu, shell_wanted, hidden_shell, .. } = self;
-        let shell_items = shell_menu.as_ref().and_then(|(_, m)| m.as_ref());
         let (sort, asc, show_ext, accent) = (*sort, *asc, *show_ext, *accent);
         let t = &mut tabs[*active];
         let in_search = t.search.is_some();
@@ -191,7 +190,7 @@ impl App {
                     }
                     if !(NATIVE_MENU && resp.secondary_clicked() && resp.ctx.input(|i| i.modifiers.shift)) {
                         let (p, d) = (e.path.clone(), e.is_dir);
-                        resp.context_menu(|ui| item_menu(ui, &p, d, in_search, shell_items, hidden_shell, shell_wanted, actions));
+                        resp.context_menu(|ui| item_menu(ui, &p, d, in_search, shell_menu.items(&p), hidden_shell, shell_wanted, actions));
                     }
                 });
             });

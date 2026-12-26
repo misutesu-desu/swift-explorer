@@ -87,11 +87,14 @@ pub(super) const SHELL_INLINE: usize = 4;
 /// Öğe sağ tık menüsü, Windows 11 düzeninde: üstte simge satırı, altında komutlar ve uygulamalar.
 /// `shell`: seçili öğelerin Windows menüsünden okunan uygulama öğeleri, `hidden`: gizlenenler
 #[allow(clippy::too_many_arguments)]
-pub(super) fn item_menu(ui: &mut egui::Ui, path: &Path, is_dir: bool, in_search: bool, shell: Option<&shell::ShellMenu>, hidden: &[String], wanted: &mut bool, actions: &mut Vec<Action>) {
+pub(super) fn item_menu(ui: &mut egui::Ui, path: &Path, is_dir: bool, in_search: bool, shell: shell::MenuItems, hidden: &[String], wanted: &mut bool, actions: &mut Vec<Action>) {
     *wanted = true;
     menu_style(ui);
     // Windows'un paylaş penceresi varsa simge satırına çıkar
-    let share = shell.and_then(|sm| sm.items.iter().find(|e| e.key.eq_ignore_ascii_case("verb:Windows.ModernShare")));
+    let share = match shell {
+        shell::MenuItems::Ready(items) => items.iter().find(|e| e.key.eq_ignore_ascii_case("verb:Windows.ModernShare")),
+        _ => None,
+    };
     let mut strip = vec![(g::CUT, "Kes (Ctrl+X)", Action::Cut), (g::COPY, "Kopyala (Ctrl+C)", Action::Copy), (g::RENAME, "Yeniden adlandır (F2)", Action::Rename)];
     if let Some(s) = share {
         strip.push((g::SHARE, "Paylaş", Action::ShellInvoke(s.id)));
@@ -133,8 +136,8 @@ pub(super) fn item_menu(ui: &mut egui::Ui, path: &Path, is_dir: bool, in_search:
     menu_action(ui, actions, g::FOLDER_OPEN, show_label, Action::ShowInExplorer(path.to_path_buf()));
     menu_action(ui, actions, g::INFO, "Özellikler              Alt+Enter", Action::Properties(path.to_path_buf()));
 
-    if let Some(sm) = shell {
-        let apps: Vec<&shell::ShellEntry> = sm.items.iter().filter(|e| !hidden.contains(&e.key) && share.is_none_or(|s| !std::ptr::eq(s, *e))).collect();
+    if let shell::MenuItems::Ready(items) = shell {
+        let apps: Vec<&shell::ShellEntry> = items.iter().filter(|e| !hidden.contains(&e.key) && share.is_none_or(|s| !std::ptr::eq(s, *e))).collect();
         ui.separator();
         for e in apps.iter().take(SHELL_INLINE) {
             shell_entry(ui, e, actions);
