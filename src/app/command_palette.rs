@@ -15,6 +15,9 @@ impl App {
         };
         add("Yeni sekme (Ctrl+T)", "", Cmd::Do(Action::NewTab(PathBuf::new())));
         add("Sekmeyi kapat (Ctrl+W)", "", Cmd::Do(Action::CloseTab(self.active)));
+        if !self.closed_tabs.is_empty() {
+            add("Kapatılan sekmeyi yeniden aç", "Ctrl+Shift+T", Cmd::Do(Action::ReopenTab));
+        }
         add("Yeni pencere", "Ctrl+N", Cmd::Do(Action::NewWindow));
         add("Geri (Alt+Sol ok)", "", Cmd::Do(Action::Back));
         add("İleri (Alt+Sağ ok)", "", Cmd::Do(Action::Forward));

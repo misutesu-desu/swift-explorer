@@ -77,6 +77,7 @@ enum Action {
     LoadTab,
     NewWindow,
     CloseTab(usize),
+    ReopenTab,
     Copy,
     Cut,
     Paste,
@@ -211,6 +212,8 @@ pub struct App {
     active: usize,
     /// Sürüklenen sekmenin şu anki sırası
     tab_drag: Option<usize>,
+    /// Kapatılan sekmelerin yolu ve sırası, sonuncusu en sonda. Kilitli klasörün de yalnız yolu tutulur.
+    closed_tabs: Vec<(PathBuf, usize)>,
     sort: SortKey,
     asc: bool,
     show_hidden: bool,
@@ -390,6 +393,7 @@ impl App {
             tabs,
             active,
             tab_drag: None,
+            closed_tabs: vec![],
             sort: cfg.sort,
             asc: cfg.asc,
             show_hidden: cfg.show_hidden,

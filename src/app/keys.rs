@@ -22,6 +22,7 @@ pub(super) const HELP: &[(&str, &str)] = &[
     ("Ctrl+Shift+1…6", "Çok büyük … ayrıntılar görünümü"),
     ("Ctrl+fare tekerleği", "Simge boyutunu değiştir"),
     ("Ctrl+T / Ctrl+W", "Yeni sekme / sekmeyi kapat"),
+    ("Ctrl+Shift+T", "Kapatılan sekmeyi yeniden aç ★"),
     ("Ctrl+Tab / Ctrl+1…9", "Sekmeler arası geçiş"),
     ("Ctrl+N", "Yeni pencere"),
     ("Ctrl+Shift+P", "Komut paleti: bütün komutları adıyla ara ★"),
@@ -99,6 +100,9 @@ impl App {
         ctx.input_mut(|i| {
             if shortcut(i, Modifiers::CTRL, Key::T) {
                 actions.push(Action::NewTab(PathBuf::new()));
+            }
+            if shortcut(i, Modifiers::CTRL | Modifiers::SHIFT, Key::T) {
+                actions.push(Action::ReopenTab);
             }
             if shortcut(i, Modifiers::CTRL, Key::W) {
                 actions.push(Action::CloseTab(self.active));

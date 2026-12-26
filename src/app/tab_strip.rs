@@ -56,6 +56,24 @@ fn move_tab<T>(tabs: &mut Vec<T>, active: &mut usize, split: &mut Option<[usize;
     }
 }
 
+/// Yeniden açılabilecek kapalı sekme sayısı
+const CLOSED_TABS: usize = 20;
+
+pub(super) fn remember_closed(closed: &mut Vec<(PathBuf, usize)>, path: PathBuf, i: usize) {
+    if closed.len() == CLOSED_TABS {
+        closed.remove(0);
+    }
+    closed.push((path, i));
+}
+
+/// Sekmeyi `i` sırasına, o kadar sekme yoksa sona koyar; yerleştiği sırayı döndürür
+pub(super) fn insert_tab<T>(tabs: &mut Vec<T>, split: &mut Option<[usize; 2]>, i: usize, tab: T) -> usize {
+    let i = i.min(tabs.len());
+    tabs.insert(i, tab);
+    split.iter_mut().flatten().filter(|x| **x >= i).for_each(|x| *x += 1);
+    i
+}
+
 impl App {
     pub(super) fn tab_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let accent = self.accent;
@@ -159,6 +177,10 @@ impl App {
                         let _ = std::env::current_exe().map(|exe| std::process::Command::new(exe).arg(&path).spawn());
                         ui.close_menu();
                     }
+                    if ui.add_enabled(!self.closed_tabs.is_empty(), egui::Button::new(crate::i18n::t("Kapatılan sekmeyi yeniden aç")).shortcut_text("Ctrl+Shift+T")).clicked() {
+                        actions.push(Action::ReopenTab);
+                        ui.close_menu();
+                    }
                     ui.separator();
                     if ui.button(crate::i18n::t("Sekmeyi kapat")).clicked() {
                         actions.push(Action::CloseTab(i));
@@ -197,6 +219,26 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_last_closed_tabs_are_remembered() {
+        let mut closed = Vec::new();
+        for i in 0..CLOSED_TABS + 5 {
+            remember_closed(&mut closed, PathBuf::from(i.to_string()), i);
+        }
+        assert_eq!(closed.len(), CLOSED_TABS);
+        assert_eq!(closed[0], (PathBuf::from("5"), 5));
+        assert_eq!(closed.pop().unwrap().1, CLOSED_TABS + 4);
+    }
+
+    #[test]
+    fn a_reopened_tab_returns_to_its_place() {
+        let (mut tabs, mut split) = (vec!["a", "c"], Some([0, 1]));
+        assert_eq!(insert_tab(&mut tabs, &mut split, 1, "b"), 1);
+        assert_eq!((tabs.as_slice(), split), (&["a", "b", "c"][..], Some([0, 2])));
+        assert_eq!(insert_tab(&mut tabs, &mut split, 9, "d"), 3);
+        assert_eq!((tabs[3], split), ("d", Some([0, 2])));
+    }
 
     #[test]
     fn moving_a_tab_keeps_active_and_split_on_the_same_tabs() {

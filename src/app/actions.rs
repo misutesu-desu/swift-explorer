@@ -205,7 +205,8 @@ impl App {
             Action::CloseTab(i) => {
                 if self.tabs.len() > 1 {
                     self.tabs[i].cancel_search();
-                    self.tabs.remove(i);
+                    let closed = self.tabs.remove(i);
+                    remember_closed(&mut self.closed_tabs, closed.path, i);
                     if let Some(p) = &mut self.split {
                         if p.contains(&i) {
                             self.split = None;
@@ -218,6 +219,15 @@ impl App {
                     }
                 } else {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            Action::ReopenTab => {
+                if let Some((path, i)) = self.closed_tabs.pop() {
+                    // Şifre denetimi yükleme sırasında yapılır; o zamana dek sekme boş durur
+                    let i = insert_tab(&mut self.tabs, &mut self.split, i, Tab::new_lazy(path));
+                    self.active = i;
+                    self.renaming = None;
+                    self.apply(Action::LoadTab);
                 }
             }
             Action::Copy | Action::Cut => {
