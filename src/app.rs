@@ -1887,6 +1887,8 @@ impl App {
             for ev in &i.events {
                 match ev {
                     egui::Event::Copy => actions.push(Action::Copy),
+                    // egui-winit, Windows'ta Shift+Del'i eski Kes kısayolu sayıp tuş yerine bu olayı gönderir
+                    egui::Event::Cut if cfg!(windows) && i.modifiers.shift && !i.modifiers.ctrl => actions.push(Action::Delete { permanent: true }),
                     egui::Event::Cut => actions.push(Action::Cut),
                     egui::Event::Text(t) if !i.modifiers.ctrl && !i.modifiers.alt => text_typed.push_str(t),
                     _ => {}
