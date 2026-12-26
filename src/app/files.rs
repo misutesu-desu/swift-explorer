@@ -50,6 +50,9 @@ impl App {
 
         // Boş alan: tık seçimi temizler, sürükleme seçim dikdörtgeni çizer, sağ tık klasör menüsü
         let bg = ui.interact(ui.max_rect(), ui.id().with("list_bg"), Sense::click_and_drag());
+        if bg.is_pointer_button_down_on() {
+            self.tab().touch();
+        }
         if bg.clicked() {
             self.tab().selection.clear();
         }

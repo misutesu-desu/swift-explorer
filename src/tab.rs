@@ -41,7 +41,19 @@ pub struct Search {
     pub ext_counts: Vec<(String, usize)>,
     counted: usize,
     counted_at: Instant,
+    /// Kullanıcı sonuçlarla ilgilenmeye başladı: satırlar arama bitene dek yer değiştirmez
+    touched: bool,
+    /// Görünüme henüz girmemiş sonuç var
+    unseen: bool,
+    built_at: Option<Instant>,
+    /// Görünümün kurulduğu öğe sayısı ve sıralama ile süzgeç ayarı
+    built: Option<(usize, ViewSettings)>,
 }
+
+type ViewSettings = (SortKey, bool, bool, String, Option<String>);
+
+/// Sonuçlar akarken liste en fazla bu sıklıkta yeniden kurulur
+const SEARCH_REBUILD: Duration = Duration::from_millis(250);
 
 /// Geçmişteki bir klasör ve kullanıcının onu bıraktığı hâli
 #[derive(Clone, Default)]
@@ -528,6 +540,10 @@ impl Tab {
             ext_counts: Vec::new(),
             counted: 0,
             counted_at: Instant::now(),
+            touched: false,
+            unseen: false,
+            built_at: None,
+            built: None,
         });
         // Sonuçlar zaten eşleşiyor; liste filtresini temizle
         self.filter.clear();
@@ -679,17 +695,21 @@ impl Tab {
                 match s.handle.rx.try_recv() {
                     Ok(SearchMsg::Batch(v)) => {
                         self.entries.extend(v);
-                        self.view_dirty = true;
+                        s.unseen = true;
                     }
                     Ok(SearchMsg::Done) | Err(TryRecvError::Disconnected) => {
                         if !s.done {
                             s.done = true;
                             s.elapsed = s.started.elapsed();
+                            self.view_dirty = true;
                         }
                         break;
                     }
                     Err(TryRecvError::Empty) => break,
                 }
+            }
+            if s.unseen && s.built_at.is_none_or(|t| t.elapsed() >= SEARCH_REBUILD) {
+                self.view_dirty = true;
             }
             if !s.done {
                 ctx.request_repaint_after(Duration::from_millis(100));
@@ -715,7 +735,16 @@ impl Tab {
         let pat = Pattern::new(&self.filter);
         let ext = self.search.as_ref().and_then(|s| s.ext.as_deref());
         let entries = &self.entries;
-        self.view = (0..entries.len())
+        // Kullanıcı sonuçlara dokunduysa eski satırlar yerinde kalır, yeniler sona eklenir.
+        // Sıralama ya da süzgeç değiştiyse liste baştan kurulur.
+        let settings: ViewSettings = (key, asc, show_hidden, self.filter.clone(), ext.map(String::from));
+        let interacted = !self.selection.is_empty() || self.cursor.is_some();
+        let kept = match &self.search {
+            Some(s) if !s.done && (s.touched || interacted) => s.built.as_ref().filter(|(_, b)| *b == settings).map(|(n, _)| *n),
+            _ => None,
+        };
+        let mut old = if kept.is_some() { std::mem::take(&mut self.view) } else { Vec::new() };
+        self.view = (kept.unwrap_or(0)..entries.len())
             .filter(|&i| {
                 let e = &entries[i];
                 (show_hidden || !e.hidden) && (pat.is_empty() || pat.matches(&e.name_lower)) && ext.is_none_or(|x| !e.is_dir && e.ext == x)
@@ -728,6 +757,16 @@ impl Tab {
             self.view.par_sort_by(cmp);
         } else {
             self.view.sort_by(cmp);
+        }
+        if kept.is_some() {
+            old.append(&mut self.view);
+            self.view = old;
+        }
+        if let Some(s) = &mut self.search {
+            s.touched |= interacted;
+            s.unseen = false;
+            s.built_at = Some(Instant::now());
+            s.built = Some((entries.len(), settings));
         }
         self.groups.clear();
         if group_by_date && self.search.is_none() {
@@ -765,6 +804,13 @@ impl Tab {
             } else if self.loader.is_none() {
                 self.select_after_load = None;
             }
+        }
+    }
+
+    /// Kullanıcı listeyle ilgilendi: süren aramanın sonuçları artık yerinden oynamaz
+    pub fn touch(&mut self) {
+        if let Some(s) = &mut self.search {
+            s.touched = true;
         }
     }
 
@@ -1011,5 +1057,82 @@ mod view_tests {
         t.selection.clear();
         check(&t);
         assert_eq!(t.selected_entries().len(), usize::from(t.cursor.is_some()));
+    }
+
+    fn searching(names: &[&str]) -> (Tab, std::sync::mpsc::Sender<SearchMsg>) {
+        let (tx, rx) = channel();
+        let mut t = tab(&[]);
+        t.search = Some(Search {
+            query: String::new(),
+            handle: SearchHandle { rx, cancel: Default::default(), scanned: Default::default() },
+            done: false,
+            started: Instant::now(),
+            elapsed: Duration::ZERO,
+            ext: None,
+            ext_counts: vec![],
+            counted: 0,
+            counted_at: Instant::now(),
+            touched: false,
+            unseen: false,
+            built_at: None,
+            built: None,
+        });
+        receive(&mut t, &tx, names);
+        (t, tx)
+    }
+
+    /// Bir parti sonuç yollar ve bekleme süresi dolmuş gibi listeyi kurar
+    fn receive(t: &mut Tab, tx: &std::sync::mpsc::Sender<SearchMsg>, names: &[&str]) {
+        tx.send(SearchMsg::Batch(names.iter().map(|n| entry(n, 1)).collect())).unwrap();
+        t.search.as_mut().unwrap().built_at = None;
+        t.poll(&egui::Context::default());
+        assert!(t.view_dirty);
+        t.rebuild_view(SortKey::Name, true, false, false);
+    }
+
+    fn names(t: &Tab) -> String {
+        t.view.iter().map(|&i| t.entries[i].name.as_str()).collect()
+    }
+
+    #[test]
+    fn untouched_search_results_stay_sorted() {
+        let (mut t, tx) = searching(&["d", "b"]);
+        assert_eq!(names(&t), "bd");
+        receive(&mut t, &tx, &["c", "a"]);
+        assert_eq!(names(&t), "abcd");
+    }
+
+    #[test]
+    fn touched_search_results_keep_their_rows() {
+        let (mut t, tx) = searching(&["d", "b"]);
+        t.select_only(0);
+        receive(&mut t, &tx, &["c", "a"]);
+        assert_eq!(names(&t), "bdac");
+        // Seçim kaldırılsa da liste yerinde kalır
+        t.selection.clear();
+        t.cursor = None;
+        receive(&mut t, &tx, &["0"]);
+        assert_eq!(names(&t), "bdac0");
+        // Sütun başlığına tıklanınca baştan sıralanır
+        t.rebuild_view(SortKey::Name, false, false, false);
+        assert_eq!(names(&t), "dcba0");
+        t.rebuild_view(SortKey::Name, true, false, false);
+        receive(&mut t, &tx, &["1"]);
+        assert_eq!(names(&t), "0abcd1");
+        // Arama bitince de
+        tx.send(SearchMsg::Done).unwrap();
+        t.poll(&egui::Context::default());
+        assert!(t.view_dirty);
+        t.rebuild_view(SortKey::Name, true, false, false);
+        assert_eq!(names(&t), "01abcd");
+    }
+
+    #[test]
+    fn search_batches_wait_for_the_rebuild_interval() {
+        let (mut t, tx) = searching(&["b"]);
+        tx.send(SearchMsg::Batch(vec![entry("a", 1)])).unwrap();
+        t.poll(&egui::Context::default());
+        assert!(!t.view_dirty);
+        assert_eq!(names(&t), "b");
     }
 }
