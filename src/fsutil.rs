@@ -793,6 +793,10 @@ struct Planner<'a> {
     tasks: Vec<CopyTask>,
     /// Bu işin yazacağı adlar. Farklı klasörlerden gelen aynı adlı iki dosya birbirini ezmesin.
     taken: HashSet<PathBuf>,
+    /// Bu işte yeniden adlandırılarak hedefe geçen klasörler
+    moved_dirs: HashSet<PathBuf>,
+    /// Aktarılacak öğelerin kendisi
+    roots: HashSet<PathBuf>,
 }
 
 fn taken_key(p: &Path) -> PathBuf {
@@ -807,6 +811,11 @@ impl Planner<'_> {
     fn free_name(&self, wanted: &Path, is_dir: bool) -> PathBuf {
         let name = wanted.file_name().unwrap_or_default().to_string_lossy();
         free_name(wanted.parent().unwrap_or(Path::new("")), &name, is_dir, |p| self.taken.contains(&taken_key(p)) || p.exists())
+    }
+
+    /// Yolda bu işin hedefe taşıdığı ya da henüz okumadığı bir dosya olabilir
+    fn is_ours(&self, dst: &Path) -> bool {
+        dst.ancestors().map(taken_key).any(|p| self.moved_dirs.contains(&p) || self.roots.contains(&p))
     }
 
     /// `fresh`: hedefin üst klasörü bu işte oluşturuldu, içinde bir şey olamaz
@@ -828,7 +837,7 @@ impl Planner<'_> {
             explicit.unwrap_or(Conflict::Replace)
         } else {
             match explicit.or(inherit).unwrap_or(self.decisions.other) {
-                Conflict::Replace if planned => Conflict::KeepBoth,
+                Conflict::Replace if planned || self.is_ours(&dst) => Conflict::KeepBoth,
                 c => c,
             }
         };
@@ -1078,7 +1087,14 @@ pub fn spawn_moves(pairs: Vec<(PathBuf, PathBuf)>, ctx: egui::Context) -> Arc<Jo
 /// `items`: kaynak ve istenen hedef yolu
 fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx: &egui::Context) {
     let cut = j.cut;
-    let mut plan = Planner { job: j, decisions, tasks: Vec::new(), taken: HashSet::new() };
+    let mut plan = Planner {
+        job: j,
+        decisions,
+        tasks: Vec::new(),
+        taken: HashSet::new(),
+        moved_dirs: HashSet::new(),
+        roots: items.iter().map(|(s, _)| taken_key(s)).collect(),
+    };
     let mut sources: Vec<Source> = Vec::new();
     let mut dests: HashSet<PathBuf> = HashSet::new();
     let mut same_dirs: HashMap<(PathBuf, PathBuf), bool> = HashMap::new();
@@ -1110,7 +1126,9 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
         let Place::At { dst, new, inherit } = place else { continue };
         // Aynı sürücüde taşıma: anında yeniden adlandırma. Var olan klasörle ise birleştirilir.
         if cut && (new || !real_dir) && fs::rename(&s, &dst).is_ok() {
-            if !real_dir {
+            if real_dir {
+                plan.moved_dirs.insert(taken_key(&dst));
+            } else {
                 plan.taken.insert(taken_key(&dst));
             }
             j.files.fetch_add(1, Relaxed);
@@ -1996,6 +2014,29 @@ mod tests {
     fn put(p: PathBuf, text: &str) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
+    }
+
+    #[test]
+    fn replacing_never_touches_files_of_the_same_move() {
+        let root = test_dir("ours");
+        // İkisi de foo olarak aynı yere gidiyor, ilki yeniden adlandırılarak
+        put(root.join("a/foo/x"), "a");
+        put(root.join("b/foo/x"), "b");
+        fs::create_dir_all(root.join("to")).unwrap();
+        let job = run(vec![root.join("a/foo"), root.join("b/foo")], root.join("to"), true);
+        assert!(job.errors.lock().unwrap().is_empty());
+        let mut all: Vec<_> = fs::read_dir(root.join("to/foo")).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        all.sort();
+        assert_eq!(all, ["a", "b"]);
+
+        // Hedef klasör kaynağı içeriyor, foo/x hem hedef hem sıradaki kaynak
+        put(root.join("n/foo/foo/x"), "orta");
+        put(root.join("n/foo/foo/foo/x"), "alt");
+        run(vec![root.join("n/foo/foo")], root.join("n"), true);
+        assert_eq!(fs::read_to_string(root.join("n/foo/x")).unwrap(), "orta");
+        let left: Vec<_> = fs::read_dir(root.join("n/foo/foo")).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        assert_eq!(left, ["alt"]);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
