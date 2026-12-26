@@ -264,8 +264,8 @@ pub struct App {
     known: Vec<(&'static str, &'static str, PathBuf)>,
     /// Gezinti bölmesinde açık düğümler
     tree_open: std::collections::HashSet<PathBuf>,
-    /// Okuyla az önce açılan düğüm; kilitli çıkarsa kapanır ve şifresi sorulur
-    tree_expanded: Option<PathBuf>,
+    /// Okuyla az önce açılan düğüm ve o anki sekme; kilitli çıkarsa kapanır ve şifresi o sekmede sorulur
+    tree_expanded: Option<(u64, PathBuf)>,
     tree_drag: TreeDrag,
     drives: Arc<Mutex<Vec<DriveInfo>>>,
     drives_refreshed: Instant,
@@ -1028,6 +1028,41 @@ mod tests {
         std::fs::create_dir(&late).unwrap();
         apply(&mut app, Action::LoadTab);
         assert!(!app.tab().is_lazy() && app.tab().error.is_none());
+
+        // Ağaçtaki kilitli düğümün geç cevabı başka sekmeyi ya da yeni gezinmeyi etkilemez
+        let secret = root.join("secret");
+        std::fs::create_dir(&secret).unwrap();
+        folder_lock::create(&secret, "folder password").unwrap();
+        let expand = |app: &mut App, tab: u64| {
+            app.subdirs.remove(&secret);
+            app.tree_open.insert(secret.clone());
+            app.tree_expanded = Some((tab, secret.clone()));
+            app.subdirs_cached(&secret);
+        };
+        let answer = |app: &mut App| {
+            let started = Instant::now();
+            while !app.subdirs_pending.is_empty() {
+                assert!(started.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(1));
+                app.poll_subdirs();
+            }
+            assert!(!app.tree_open.contains(&secret));
+            settle(app);
+        };
+        let (here, other) = (app.tab().id, app.tabs[0].id);
+        expand(&mut app, other);
+        answer(&mut app);
+        assert!(matches!(app.dialog, Dialog::None));
+        expand(&mut app, here);
+        app.apply(Action::Navigate(root.clone()));
+        answer(&mut app);
+        assert!(matches!(app.dialog, Dialog::None));
+        assert_eq!(app.tab().path, root);
+        expand(&mut app, here);
+        answer(&mut app);
+        assert!(matches!(app.dialog, Dialog::FolderPassword(_)));
+        app.dialog = Dialog::None;
+        apply(&mut app, Action::Navigate(late.clone()));
 
         // Cevap, istendiği sekmeye uygulanır; kapanan sekmeninki düşer
         let id = app.tab().id;

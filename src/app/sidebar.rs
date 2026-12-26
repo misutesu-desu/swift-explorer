@@ -126,10 +126,10 @@ impl App {
     pub(super) fn poll_subdirs(&mut self) {
         while let Ok(read) = self.subdirs_rx.try_recv() {
             self.subdirs_pending.remove(&read.dir);
-            let expanded = self.tree_expanded.take_if(|p| *p == read.dir).is_some();
+            let expanded = self.tree_expanded.take_if(|(_, p)| *p == read.dir).map(|(tab, _)| tab);
             if read.locked {
                 self.tree_open.remove(&read.dir);
-                if expanded && matches!(self.dialog, Dialog::None) {
+                if expanded == Some(self.tab().id) && matches!(self.dialog, Dialog::None) {
                     self.apply(Action::Navigate(read.dir.clone()));
                 }
             }
@@ -200,7 +200,7 @@ impl App {
                     self.subdirs.remove(path);
                 }
                 // Satıra tıklandıysa gezinme zaten isteniyor
-                self.tree_expanded = (!r.clicked() && !self.subdirs.contains_key(path)).then(|| path.to_path_buf());
+                self.tree_expanded = (!r.clicked() && !self.subdirs.contains_key(path)).then(|| (self.tabs[self.active].id, path.to_path_buf()));
                 self.tree_open.insert(path.to_path_buf());
             }
         }

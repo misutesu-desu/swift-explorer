@@ -150,6 +150,9 @@ impl App {
     /// arka planda sorulur, cevap gelene kadar sekme olduğu gibi kalır.
     pub(super) fn request(&mut self, tab: u64, action: Action, verified: Vec<FolderLock>) {
         let Some(i) = self.tab_index(tab) else { return };
+        if navigates(&action) {
+            self.tree_expanded.take_if(|(t, _)| *t == tab);
+        }
         if matches!(action, Action::LoadTab) {
             self.tabs[i].request_load();
             self.tabs[i].error = None;
