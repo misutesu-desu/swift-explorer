@@ -293,7 +293,7 @@ impl App {
                 let sel = self.tab().selected_entries();
                 if sel.len() > 1 {
                     let items = sel.iter().map(|e| crate::rename::Item { path: e.path.clone(), is_dir: e.is_dir, modified: e.modified }).collect();
-                    self.dialog = Dialog::BatchRename { items, rule: crate::rename::Rule { start: 1, digits: 1, ..Default::default() } };
+                    self.dialog = Dialog::BatchRename { items, rule: crate::rename::Rule { start: 1, digits: 1, ..Default::default() }, names: None };
                 } else if let Some(e) = sel.first() {
                     self.renaming = Some(Renaming { path: e.path.clone(), text: e.name.clone(), first: true });
                 }

@@ -634,6 +634,22 @@ pub fn jobs_running() -> bool {
     RUNNING.load(Relaxed) > 0
 }
 
+/// Var olduğu sürece bitmemiş bir iş sayılır
+pub struct Running(());
+
+impl Running {
+    pub fn start() -> Running {
+        RUNNING.fetch_add(1, Relaxed);
+        Running(())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Relaxed);
+    }
+}
+
 impl Job {
     pub(crate) fn new(label: String, kind: JobKind) -> Arc<Job> {
         RUNNING.fetch_add(1, Relaxed);
@@ -869,6 +885,24 @@ impl Planner<'_> {
     }
 }
 
+pub fn already_exists(p: &Path) -> io::Error {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    io::Error::new(io::ErrorKind::AlreadyExists, crate::i18n::tf("\"{}\" adında bir öğe zaten var", &[&name]))
+}
+
+/// Var olan bir öğenin üzerine yazmadan yeniden adlandırır. Yalnızca büyük/küçük harfi değişen
+/// ad Windows'ta aynı dosyayı gösterir, o engel sayılmaz.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    if to.exists() && !crate::win::same_file(from, to) {
+        return Err(already_exists(to));
+    }
+    fs::rename(from, to)
+}
+
+pub fn read_entry(path: &Path) -> Option<Entry> {
+    fs::symlink_metadata(path).ok().map(|md| Entry::from_metadata(path.to_path_buf(), &md))
+}
+
 /// Bundan büyük dosyalar parça parça kopyalanır: ilerleme görünür, iptal hemen işler
 const BIG_FILE: u64 = 32 * 1024 * 1024;
 
@@ -876,8 +910,7 @@ fn copy_file(t: &CopyTask, job: &Job) -> io::Result<()> {
     job.interrupted()?;
     // Uzun işte plan eskimiş olabilir; araya giren dosyanın üzerine yazma
     if t.new && t.dst.exists() {
-        let name = t.dst.file_name().unwrap_or_default().to_string_lossy();
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, crate::i18n::tf("\"{}\" adında bir öğe zaten var", &[&name])));
+        return Err(already_exists(&t.dst));
     }
     *job.current.lock().unwrap() = t.src.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if t.len < BIG_FILE {
@@ -1621,6 +1654,20 @@ mod tests {
             println!("{to}: {:?}", t.elapsed());
             job.finish();
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rename_changes_case_but_never_overwrites() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-rename-new-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        fs::write(root.join("b.txt"), b"b").unwrap();
+        assert_eq!(rename_new(&root.join("a.txt"), &root.join("b.txt")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"b");
+        rename_new(&root.join("a.txt"), &root.join("A.txt")).unwrap();
+        assert!(fs::read_dir(&root).unwrap().any(|e| e.unwrap().file_name() == "A.txt"));
         fs::remove_dir_all(&root).unwrap();
     }
 

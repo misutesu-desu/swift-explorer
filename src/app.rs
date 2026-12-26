@@ -27,7 +27,7 @@ mod widgets;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use egui::{Align, Align2, Color32, CornerRadius, DragAndDrop, Key, Layout, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -135,7 +135,8 @@ enum Dialog {
     Palette { query: String, sel: usize },
     /// Windows menü öğelerinden hangilerinin görüneceği: (kimlik, ad)
     ShellItems(Vec<(String, String)>),
-    BatchRename { items: Vec<crate::rename::Item>, rule: crate::rename::Rule },
+    /// `names`: klasördeki adlar, pencere açılınca arka planda okunur
+    BatchRename { items: Vec<crate::rename::Item>, rule: crate::rename::Rule, names: Option<Arc<OnceLock<crate::rename::Names>>> },
     #[cfg(not(windows))]
     Properties(Box<crate::properties::Properties>),
     Locked(Box<LockedDialog>),
@@ -281,6 +282,7 @@ pub struct App {
     hwnd: Option<isize>,
     renaming: Option<Renaming>,
     undo: Vec<UndoOp>,
+    ops: Ops,
     /// Sağ tık menüsüne eklenen Windows menü öğeleri; menü açıkken seçili öğeler için okunur
     shell_menu: shell::ShellMenu,
     /// Bu karede bir öğe menüsü çizildi
@@ -456,6 +458,7 @@ impl App {
             shell_wanted: false,
             hidden_shell: cfg.hidden_shell_items,
             undo: vec![],
+            ops: Ops::new(),
             subdirs: HashMap::new(),
             subdirs_pending: Default::default(),
             subdirs_tx,
@@ -765,6 +768,7 @@ impl eframe::App for App {
                 self.toast(crate::i18n::tf("Diske yazıldı, sürücüyü çıkarabilirsiniz: {}", &[&j.label]), false);
             }
         }
+        self.poll_ops();
         if !self.jobs.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -895,6 +899,7 @@ impl eframe::App for App {
             t.cancel_search();
         }
         self.save_config();
+        self.finish_ops();
     }
 }
 

@@ -3,9 +3,19 @@
 use super::*;
 
 impl App {
-    pub(super) fn batch_rename(&mut self, ctx: &egui::Context, items: &[crate::rename::Item], rule: &mut crate::rename::Rule) -> bool {
+    pub(super) fn batch_rename(&mut self, ctx: &egui::Context, items: &[crate::rename::Item], rule: &mut crate::rename::Rule, names: &mut Option<Arc<OnceLock<crate::rename::Names>>>) -> bool {
         use crate::rename::{Case, Problem};
-        let plan = crate::rename::plan(rule, items);
+        let names = names.get_or_insert_with(|| {
+            let names = Arc::new(OnceLock::new());
+            let (out, ctx) = (names.clone(), ctx.clone());
+            let paths: Vec<PathBuf> = items.iter().map(|it| it.path.clone()).collect();
+            std::thread::spawn(move || {
+                let _ = out.set(crate::rename::names_beside(&paths));
+                ctx.request_repaint();
+            });
+            names
+        });
+        let plan = crate::rename::plan(rule, items, names.get().unwrap_or(&Default::default()));
         let changed = items.iter().zip(&plan).filter(|(it, (n, _))| path_label(&it.path) != *n).count();
         let problems = plan.iter().filter(|(_, p)| p.is_some()).count();
         let mut apply = false;
@@ -79,7 +89,7 @@ impl App {
                     ui.label(RichText::new(crate::i18n::tf("{} öğenin adı değişecek", &[&changed])).weak());
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let ok = problems == 0 && changed > 0;
+                    let ok = problems == 0 && changed > 0 && names.get().is_some();
                     let b = ui.add_enabled(ok, egui::Button::new(RichText::new(crate::i18n::t("Yeniden adlandır")).color(Color32::WHITE)).fill(self.accent).min_size(egui::vec2(140.0, 30.0)));
                     apply = b.clicked();
                     ui.button(crate::i18n::t("Vazgeç")).clicked()
@@ -90,14 +100,17 @@ impl App {
         });
         if apply {
             let pairs: Vec<(PathBuf, PathBuf)> = items.iter().zip(plan).map(|(it, (n, _))| (it.path.clone(), it.path.with_file_name(n))).filter(|(a, b)| a != b).collect();
-            match crate::rename::apply(&pairs) {
-                Ok(()) => {
-                    self.toast(crate::i18n::tf("{} öğe yeniden adlandırıldı", &[&pairs.len()]), false);
-                    self.undo.push(UndoOp::Renamed(pairs));
-                    self.reload_active(None);
-                }
-                Err(e) => self.toast(crate::i18n::tf("Yeniden adlandırılamadı: {}", &[&e]), true),
-            }
+            self.background(
+                move || rename_all(&pairs).map(|entries| (pairs, entries)),
+                |app, r| match r {
+                    Ok((pairs, entries)) => {
+                        app.toast(crate::i18n::tf("{} öğe yeniden adlandırıldı", &[&pairs.len()]), false);
+                        app.show_renamed(&pairs, entries, None);
+                        app.undo.push(UndoOp::Renamed(pairs));
+                    }
+                    Err(e) => app.toast(crate::i18n::tf("Yeniden adlandırılamadı: {}", &[&e]), true),
+                },
+            );
             return false;
         }
         !(resp.inner || resp.should_close())
@@ -305,7 +318,7 @@ impl App {
                     keep = false;
                 }
             }
-            Dialog::BatchRename { items, rule } => keep = self.batch_rename(ctx, items, rule),
+            Dialog::BatchRename { items, rule, names } => keep = self.batch_rename(ctx, items, rule, names),
             Dialog::Help => {
                 let resp = egui::Modal::new(egui::Id::new("help")).show(ctx, |ui| {
                     ui.set_width(560.0);
