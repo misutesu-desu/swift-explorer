@@ -74,6 +74,25 @@ impl History {
         Some(Step { op, redo, epoch: self.epoch })
     }
 
+    /// Tamamlanamayan işi yeniden denenebilsin diye geldiği yığına koyar
+    fn put_back(&mut self, step: Step) {
+        if !step.redo {
+            self.undo.push(step.op);
+        } else if step.epoch == self.epoch {
+            self.redo.push(step.op);
+        }
+    }
+
+    /// Bu öğenin taşınmasını bekleyen sıradaki iş: geri alma (`false`) ya da yineleme (`true`)
+    fn waiting(&self, from: &Path) -> Option<bool> {
+        let has = |op: Option<&UndoOp>, redo: bool| matches!(op, Some(UndoOp::Moved(pairs)) if pairs.iter().any(|(a, b)| from == if redo { a } else { b }));
+        if has(self.undo.last(), false) {
+            Some(false)
+        } else {
+            has(self.redo.last(), true).then_some(true)
+        }
+    }
+
     fn settle(&mut self, step: Step) {
         if step.redo {
             self.undo.push(step.op);
@@ -88,6 +107,18 @@ impl History {
 /// yerine dönmeden önce oradan çıkmalı.
 fn swapped(pairs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
     pairs.into_iter().rev().map(|(a, b)| (b, a)).collect()
+}
+
+/// `asked` içinden `moved` ile ne kendisi ne de içinden bir şey taşınanlar
+fn unmoved(asked: Vec<(PathBuf, PathBuf)>, moved: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let gone: std::collections::HashSet<&Path> = moved.iter().flat_map(|(from, _)| from.ancestors()).collect();
+    asked.into_iter().filter(|(from, _)| !gone.contains(from.as_path())).collect()
+}
+
+/// Başarısız yeniden adlandırma engel kalkınca yapılabilir mi: kaynaklar yerinde, yeni adlar boş
+fn can_repeat(pairs: &[(PathBuf, PathBuf)]) -> bool {
+    let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    pairs.iter().all(|(from, to)| there(from) && !there(to))
 }
 
 /// Toplu yeniden adlandırır ve yeni girdileri okur
@@ -148,9 +179,12 @@ impl App {
     pub(super) fn retry_locked(&mut self, items: Vec<(PathBuf, Retry)>) {
         let mut kinds: Vec<Retry> = Vec::new();
         let mut sources = Vec::new();
+        let mut moves = Vec::new();
         for (p, r) in &items {
             if let Retry::RemoveSource(left) = r {
                 sources.push((p.clone(), left.clone()));
+            } else if let Retry::Move { to } = r {
+                moves.push((p.clone(), to.clone()));
             } else if !kinds.contains(r) {
                 kinds.push(r.clone());
             }
@@ -158,12 +192,18 @@ impl App {
         if !sources.is_empty() {
             self.push_job(fsutil::spawn_remove_sources(sources, self.ctx.clone()), false);
         }
+        if let Some((from, _)) = moves.first() {
+            match self.undo.waiting(from) {
+                Some(redo) => self.run_history(redo),
+                None => self.push_job(fsutil::spawn_moves(moves, self.ctx.clone()), false),
+            }
+        }
         for kind in kinds {
             let paths: Vec<PathBuf> = items.iter().filter(|(_, r)| *r == kind).map(|(p, _)| p.clone()).collect();
             let ctx = self.ctx.clone();
             match kind {
                 Retry::Delete { permanent } => self.push_job(fsutil::spawn_delete(paths, permanent, ctx), false),
-                Retry::RemoveSource(_) => {}
+                Retry::RemoveSource(_) | Retry::Move { .. } => {}
                 Retry::Transfer { dest, cut } => self.start_transfer(paths, dest, cut),
             }
         }
@@ -320,14 +360,18 @@ impl App {
                 let (from, to) = if redo { (from.clone(), to.clone()) } else { (to.clone(), from.clone()) };
                 let work = move || match fsutil::rename_new(&from, &to) {
                     Ok(()) => Ok((fsutil::read_entry(&to).into_iter().collect(), vec![(from, to)])),
-                    Err(e) => Err(e.to_string()),
+                    Err(e) => Err((e.to_string(), can_repeat(&[(from, to)]))),
                 };
                 self.background(work, |app, r| app.history_renamed(step, r));
                 return;
             }
             UndoOp::Renamed(pairs) => {
                 let pairs = if redo { pairs.clone() } else { swapped(pairs.clone()) };
-                self.background(move || rename_all(&pairs).map(|e| (e, pairs)), |app, r| app.history_renamed(step, r));
+                let work = move || match rename_all(&pairs) {
+                    Ok(entries) => Ok((entries, pairs)),
+                    Err(e) => Err((e, can_repeat(&pairs))),
+                };
+                self.background(work, |app, r| app.history_renamed(step, r));
                 return;
             }
             UndoOp::Moved(pairs) => fsutil::spawn_moves(if redo { pairs.clone() } else { swapped(pairs.clone()) }, ctx),
@@ -341,7 +385,7 @@ impl App {
         self.push_job(job, false);
     }
 
-    fn history_renamed(&mut self, step: Step, r: Result<(Vec<Entry>, Vec<(PathBuf, PathBuf)>), String>) {
+    fn history_renamed(&mut self, step: Step, r: Result<(Vec<Entry>, Vec<(PathBuf, PathBuf)>), (String, bool)>) {
         match r {
             Ok((entries, pairs)) => {
                 let select = if let [(_, to)] = pairs.as_slice() { Some(to.clone()) } else { None };
@@ -349,7 +393,12 @@ impl App {
                 self.toast(crate::i18n::t(if step.redo { "İşlem yinelendi" } else { "Yeniden adlandırma geri alındı" }), false);
                 self.undo.settle(step);
             }
-            Err(e) => self.toast(crate::i18n::tf(if step.redo { "Yinelenemedi: {}" } else { "Geri alınamadı: {}" }, &[&e]), true),
+            Err((e, again)) => {
+                self.toast(crate::i18n::tf(if step.redo { "Yinelenemedi: {}" } else { "Geri alınamadı: {}" }, &[&e]), true);
+                if again {
+                    self.undo.put_back(step);
+                }
+            }
         }
     }
 
@@ -368,6 +417,15 @@ impl App {
         let done = if let UndoOp::Moved(pairs) = &mut step.op {
             // Bir kısmı taşınamadıysa ya da başka ad aldıysa karşı yönde yalnızca gerçekten taşınanlar var
             let moved = job.pairs.lock().unwrap().clone();
+            // İptal edilen ya da kilit yüzünden kalan öğeler için iş yeniden denenebilir. Başka
+            // hatada denenmez, silinmiş bir öğe daha eski işlerin geri alınmasını engellerdi.
+            if job.cancel.load(Relaxed) || !job.locked.lock().unwrap().is_empty() {
+                let left = unmoved(if step.redo { pairs.clone() } else { swapped(pairs.clone()) }, &moved);
+                if !left.is_empty() {
+                    let op = UndoOp::Moved(if step.redo { left } else { swapped(left) });
+                    self.undo.put_back(Step { op, ..step });
+                }
+            }
             *pairs = if step.redo { moved } else { swapped(moved) };
             !pairs.is_empty()
         } else {
@@ -456,6 +514,21 @@ mod tests {
             pairs = wait(fsutil::spawn_moves(pairs, ctx.clone()));
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_step_that_could_not_finish_can_be_tried_again() {
+        let pair = |n: &str| (PathBuf::from(format!("a/{n}")), PathBuf::from(format!("b/{n}")));
+        assert_eq!(unmoved(vec![pair("x"), pair("d"), pair("y")], &[pair("x"), pair("d/1")]), [pair("y")]);
+        let mut h = History::default();
+        h.push(UndoOp::Moved(vec![pair("x")]));
+        assert_eq!(h.waiting(Path::new("b/x")), Some(false));
+        let step = h.take(false).unwrap();
+        assert_eq!(h.waiting(Path::new("b/x")), None);
+        h.put_back(step);
+        let step = h.take(false).unwrap();
+        h.settle(step);
+        assert_eq!(h.waiting(Path::new("a/x")), Some(true));
     }
 
     #[test]

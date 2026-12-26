@@ -630,6 +630,8 @@ pub struct Locker {
 pub enum Retry {
     Delete { permanent: bool },
     Transfer { dest: PathBuf, cut: bool },
+    /// Taşımayı geri alırken ya da yinelerken öğenin tam yolu
+    Move { to: PathBuf },
     /// Taşımada kopya diske yazıldı, yalnızca kaynağın silinmesi kaldı
     RemoveSource(Leftover),
 }
@@ -1115,7 +1117,7 @@ pub fn spawn_transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool, decisions: i
     let (job, j) = transfer_job(verb, &items, &dest, cut);
     let decisions = decisions.into();
     thread::spawn(move || {
-        transfer(&j, items, &decisions, &ctx);
+        transfer(&j, items, &decisions, false, &ctx);
         j.finish();
         ctx.request_repaint();
     });
@@ -1146,16 +1148,17 @@ pub fn spawn_moves(pairs: Vec<(PathBuf, PathBuf)>, ctx: egui::Context) -> Arc<Jo
                 j.err(format!("{}: {e}", dir.display()));
             }
         }
-        transfer(&j, pairs, &Conflict::KeepBoth.into(), &ctx);
+        transfer(&j, pairs, &Conflict::KeepBoth.into(), true, &ctx);
         j.finish();
         ctx.request_repaint();
     });
     job
 }
 
-/// `items`: kaynak ve istenen hedef yolu
-fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx: &egui::Context) {
+/// `items`: kaynak ve istenen hedef yolu. `exact`: kilitli öğe yeniden denenirken de adı korunur.
+fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exact: bool, ctx: &egui::Context) {
     let cut = j.cut;
+    let retry = |dst: &Path| if exact { Retry::Move { to: dst.to_path_buf() } } else { Retry::Transfer { dest: dest_of(dst), cut } };
     let mut plan = Planner {
         job: j,
         decisions,
@@ -1221,7 +1224,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
             incomplete: false,
             failed: false,
         };
-        let retry = Retry::Transfer { dest: dest_of(&dst), cut };
+        let retry = retry(&dst);
         let r = fs::symlink_metadata(&s).and_then(|md| plan.place(&s, &md, dst, new, inherit, new, &mut at, sources.len(), true));
         let stop = matches!(&r, Err(e) if e.kind() == io::ErrorKind::Interrupted);
         if let Err(e) = r {
@@ -1260,7 +1263,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
             Err(e) if e.kind() == io::ErrorKind::Interrupted => at.failed = true,
             Err(e) if t.top => {
                 at.failed = true;
-                j.path_err(&t.src, Retry::Transfer { dest: dest_of(&t.dst), cut }, format!("{}: {e}", t.src.display()), &mut checks);
+                j.path_err(&t.src, retry(&t.dst), format!("{}: {e}", t.src.display()), &mut checks);
             }
             Err(e) => {
                 at.incomplete = true;
