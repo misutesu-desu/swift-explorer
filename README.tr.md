@@ -37,17 +37,23 @@ curl -fsSL https://raw.githubusercontent.com/misutesu-desu/swift-explorer/main/i
 - Windows'un kendi ikonları, küçük resimleri ve tür adları kullanılır.
 - Explorer'daki kısayolların hepsi aynı çalışır. F1 tam listeyi gösterir.
 - Ctrl+Shift+P komut paletini açar: `gizli` ya da `büyük simge` gibi komut adının bir kısmını yazıp Enter'a basın.
+- Boşluk seçili öğenin büyük önizlemesini açar: resimler, metin dosyaları ve klasörlerin içindekiler. Önizleme açıkken ok tuşları sıradaki öğeye geçer, Boşluk ya da Esc kapatır.
 - Ctrl+Shift+S iki klasörü yan yana gösterir. F6 ikisi arasında geçer, aralarında sürükleyince dosyalar kopyalanır ya da taşınır.
+- Sekmeler sürüklenerek sıralanır. Ctrl+Shift+T son kapatılan sekmeyi eski yerinde yeniden açar.
 - Birden çok öğe seçiliyken F2 toplu yeniden adlandırmayı açar: bul ve değiştir, `{name}`, `{n}` ve `{date}` içeren ad şablonu, büyük ya da küçük harf. Her yeni ad uygulanmadan önce listede görünür.
 - Zip dosyaları sağ tık menüsünden açılıp oluşturulabilir.
 - Arama sonuçları, listenin üstündeki düğmelerle tek bir uzantıya daraltılabilir.
 - Ayrıntılar bölmesi seçili klasörün içindekileri listeler. Klasör bir git deposundaysa durum çubuğunda dal adı görünür.
+- Her klasör kendi görünümünü ve sıralamasını hatırlar. Değiştirmediğiniz klasörler varsayılanı kullanır, varsayılan da Giriş ya da Bu bilgisayar'da seçtiğiniz görünüm ve sıralamadır.
+- Ayrıntılar görünümünde sütun başlığının kenarı sürüklenince genişlik değişir, çift tıklanınca sütun içeriğe sığar. Genişlikler sonraki açılışta da korunur.
 - Arama kutusuna yazdıkça bulunduğunuz klasör filtrelenir. Enter'a basınca tüm alt klasörlerde arar; `*` ve `?` joker karakterleri çalışır.
 - Adres çubuğuna `cmd`, `powershell`, `pwsh` ya da `wt` yazınca o terminal bulunduğunuz klasörde açılır, `terminal` ise Windows Terminal'i açar. Linux'ta `terminal` varsayılan terminali, bir terminalin adı (`konsole`, `kitty`…) da o terminali açar.
 - Kopyala, kes, yapıştır ve sürükle-bırak Explorer ve masaüstüyle iki yönlü çalışır.
+- Shift+Insert, Ctrl+V gibi yapıştırır. Shift+Del onay alıp kalıcı olarak siler.
+- Sürüklenen dosyalar gezinti bölmesindeki kapalı bir klasörün üzerinde bekletilince klasör açılır. Üst ya da alt kenara yaklaşınca bölme ve dosya listesi kayar.
 - Shift + sağ tık Windows'un tam sağ tık menüsünü açar; 7-Zip, WinRAR ve Gönder orada.
 - Sağ tık menüsü Windows menüsündeki uygulamaları da listeler: 7-Zip, WinRAR, Notepad++, Gönder gibi. En alttaki "Bu listeyi düzenle" hangilerinin görüneceğini seçer.
-- Ctrl+Z yeniden adlandırma, taşıma, kopyalama ve geri dönüşüm kutusuna silme işlemlerini geri alır.
+- Ctrl+Z yeniden adlandırma, taşıma, kopyalama ve geri dönüşüm kutusuna silme işlemlerini geri alır. Ctrl+Y ya da Ctrl+Shift+Z geri alınanı yeniden yapar.
 - Bu bilgisayar'a sağ tıklayınca Explorer'daki menü açılır: Yönet, Ağ sürücüsüne bağlan, Ağ sürücüsünün bağlantısını kes ve Özellikler.
 - Bir dosya başka bir programda açık olduğu için silinemez ya da taşınamazsa hangi program olduğu gösterilir. Program oradan kapatılabilir, kapanınca silme ya da taşıma kendiliğinden yeniden denenir.
 - Görünüm > Tema altında Sistem, Açık ve Koyu'nun yanında Catppuccin, Gruvbox, Everforest, Nord, Dracula, Tokyo Night, Rosé Pine ve Solarized var.
@@ -55,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/misutesu-desu/swift-explorer/main/i
 - Windows'ta pencere kapatılınca uygulama arka planda bekler. Yeniden açınca pencere, grafik sürücüsünün açılmasını beklemeden hemen gelir. Görünüm > Oturum açılınca arka planda başlat seçilirse bilgisayar açıldıktan sonraki ilk açılış da hızlı olur.
 - Windows'ta uygulama kendini günceller: yeni sürüm GitHub'dan indirilir, SHA-256 özetiyle doğrulanır ve pencere kapatılınca devreye girer. Beklemek istemezseniz Görünüm > Yeni sürüme geçmek için yeniden başlat. Yeni sürüm iki kez açılamazsa önceki sürüme dönülür. Saatlik denetimi beklemeden bakmak için Görünüm > Güncellemeleri şimdi denetle. Scoop ile kurulduysa güncellemeyi `scoop update` yapar. Görünüm > Güncellemeleri otomatik yükle ile kapatılabilir.
 - Görünüm > Varsayılan dosya gezgini olarak kullan seçilince klasörler, sürücüler ve Win+E Swift Explorer'da açılır. Linux'ta `inode/directory` türü bu uygulamaya verilir, kapatınca önceki uygulamaya döner. Ayar güncellemelerden sonra da geçerli kalır. Exe taşınırsa bir sonraki açılışta Windows yeni yere yönlendirilir. Uygulamayı silmeden önce bu seçeneği kapatın ya da `SwiftExplorer.exe --unregister` çalıştırın.
-- Hedefte aynı adlı dosya varsa değiştirmek, atlamak ya da ikisini de saklamak arasında seçim sorar.
+- Hedefte aynı adlı dosyalar varsa bir pencere hepsini iki tarafın boyutu ve tarihiyle listeler. Her dosya için kaynağı almayı, hedefi tutmayı ya da ikisini de saklamayı seçebilirsiniz. Hepsine tek seferde karar vermek de mümkün, yeni olanı tutmak dahil.
 - Diskteki değişiklikler açık klasörde anında görünür.
 - İndirilenler, Explorer'daki gibi değiştirme tarihine göre gruplanır (Bugün, Dün, Geçen hafta…). Diğer klasörler Sırala > Grupla'dan gruplanabilir.
 - Türkçe, İngilizce, Almanca, İspanyolca, Fransızca, Portekizce (Brezilya), Rusça, Çince (Basitleştirilmiş) ve Japonca arayüz. Dil Windows'a göre seçilir, Görünüm > Dil'den değiştirilebilir.

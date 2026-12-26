@@ -37,17 +37,23 @@ Releases after 0.2.0 also include `swift-explorer.flatpak`, which installs with 
 - Uses Windows' own icons, thumbnails and file type names.
 - Every Explorer shortcut works the same way. Press F1 for the full list.
 - Ctrl+Shift+P opens a command palette: type part of a command's name, like `hidden` or `large icons`, and press Enter.
+- Space shows a large preview of the selected item: images, text files and what's inside a folder. The arrow keys move to the next item with the preview open, Space or Esc closes it.
 - Ctrl+Shift+S shows two folders side by side. F6 switches between them, and dragging between them copies or moves files.
+- Tabs can be dragged into a different order. Ctrl+Shift+T reopens the last closed tab in its old place.
 - Pressing F2 with several items selected opens batch rename: find and replace, a name pattern with `{name}`, `{n}` and `{date}`, and upper or lower case, with a preview of every new name.
 - Zip files can be extracted and created from the right-click menu.
 - Search results can be narrowed to one file extension with the buttons above the list.
 - The details pane lists what's inside a selected folder, and the status bar shows the git branch when the folder is in a git repository.
+- Each folder remembers its own view and sort order. A folder you haven't changed uses the default, which is the view and sort order you pick on Home or This PC.
+- In Details view, drag the edge of a column header to resize the column, or double-click it to fit the contents. The widths are kept for the next launch.
 - Typing in the search box filters the current folder instantly. Press Enter to search all subfolders; `*` and `?` wildcards work.
 - Typing `cmd`, `powershell`, `pwsh` or `wt` in the address bar opens that terminal in the current folder, and `terminal` opens Windows Terminal. On Linux, `terminal` opens your default terminal, and a terminal's name (`konsole`, `kitty`…) opens that one.
 - Copy, cut, paste and drag and drop work in both directions with Explorer and the desktop.
+- Shift+Insert pastes like Ctrl+V, and Shift+Del deletes permanently after asking.
+- Holding dragged files over a closed folder in the navigation pane opens it. The pane and the file list scroll when you drag near their top or bottom edge.
 - Shift + right-click opens the full Windows context menu, so 7-Zip, WinRAR and Send to are there.
 - The right-click menu also lists the apps from the Windows menu, such as 7-Zip, WinRAR, Notepad++ and Send to. "Edit this list" at the bottom chooses which ones appear.
-- Ctrl+Z undoes renames, moves, copies and deletes to the Recycle Bin.
+- Ctrl+Z undoes renames, moves, copies and deletes to the Recycle Bin. Ctrl+Y or Ctrl+Shift+Z does them again.
 - Right-clicking This PC opens the menu Explorer has there: Manage, Map network drive, Disconnect network drive and Properties.
 - When a file can't be deleted or moved because another program has it open, the app shows which program it is. It can be closed from there, and the delete or move runs again once the program exits.
 - Besides System, Light and Dark, View > Theme has Catppuccin, Gruvbox, Everforest, Nord, Dracula, Tokyo Night, Rosé Pine and Solarized.
@@ -55,7 +61,7 @@ Releases after 0.2.0 also include `swift-explorer.flatpak`, which installs with 
 - On Windows, closing the window keeps the app waiting in the background, so opening it again shows the window right away instead of waiting for the graphics driver to start. With View > Start in the background when signing in, the first launch after a reboot is quick too.
 - On Windows the app updates itself: a new release is downloaded from GitHub, checked against its SHA-256 and takes over once the window is closed, or right away with View > Restart to switch to the new version. If the new version fails to start twice, the previous one comes back. View > Check for updates now checks without waiting for the hourly check. Scoop installs are left to `scoop update`. View > Install updates automatically turns this off.
 - View > Use as the default file manager opens folders, drives and Win+E in Swift Explorer. On Linux it sets the app for `inode/directory`, and turning it off gives folders back to the previous app. The setting keeps working after updates. If the exe is moved, the next launch points Windows at the new location. Before deleting the app, turn the option off or run `SwiftExplorer.exe --unregister`.
-- When a file with the same name already exists, it asks whether to replace, skip or keep both.
+- When files with the same name already exist, a window lists them with the size and date of both sides. For each file you can use the source, keep the destination or keep both, or pick one answer for all of them, including keeping whichever is newer.
 - Folders update live when files change on disk.
 - Downloads is grouped by date modified (Today, Yesterday, Last week…), like in Explorer. Other folders can be grouped from Sort > Group by.
 - Interface in English, Turkish, German, Spanish, French, Brazilian Portuguese, Russian, Simplified Chinese and Japanese. The language follows Windows and can be changed from View > Language.

@@ -618,9 +618,9 @@ impl Properties {
             ("Tür", i.kind.clone()),
             ("Konum", i.location.clone()),
             ("Boyut", size),
-            ("Oluşturma", fsutil::format_time(i.created)),
-            ("Değiştirme", fsutil::format_time(i.modified)),
-            ("Erişim", fsutil::format_time(i.accessed)),
+            ("Oluşturma", crate::format::time(i.created)),
+            ("Değiştirme", crate::format::time(i.modified)),
+            ("Erişim", crate::format::time(i.accessed)),
             ("Öznitelikler", i.attrs.clone()),
         ];
         if !i.owner.is_empty() {

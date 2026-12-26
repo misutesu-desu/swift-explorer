@@ -5,6 +5,7 @@ mod archive;
 #[cfg(not(windows))]
 mod desktop_apps;
 mod folder_lock;
+mod format;
 mod fsutil;
 mod i18n;
 mod images;
@@ -13,6 +14,7 @@ mod rename;
 #[cfg(not(windows))]
 mod properties;
 mod scheme;
+mod selection;
 #[cfg(feature = "screenshot")]
 mod screenshot;
 mod tab;

@@ -1,12 +1,12 @@
 # Swift Explorer privacy policy
 
-This policy covers Swift Explorer 0.10.0 for Windows and Linux.
+This policy covers Swift Explorer 0.11.0 for Windows and Linux.
 
 Swift Explorer reads file names, paths, sizes and dates to list, sort and search folders. It reads file contents for tasks such as previews, copying and extracting archives. It does not send your files, folder paths, searches or passwords to the developer or GitHub. It sends no usage analytics or crash reports.
 
 ## Saved folders and settings
 
-Swift Explorer saves bookmarks, open tab paths, the active tab and up to 30 recent folder paths so you can return to them. It also remembers which folders you group by date, your display and background preferences, and when it last checked for updates.
+Swift Explorer saves bookmarks, open tab paths, the active tab and up to 30 recent folder paths so you can return to them. It also remembers which folders you group by date, the sort order and view of up to 500 folders where you changed them, your display and background preferences, and when it last checked for updates.
 
 These settings stay in a plain-text file between sessions. Anyone who can read the file can see the saved paths.
 

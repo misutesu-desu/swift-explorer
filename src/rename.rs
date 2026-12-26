@@ -77,11 +77,25 @@ pub fn new_name(rule: &Rule, item: &Item, index: usize) -> String {
     format!("{}{ext}", stem.trim())
 }
 
-/// Her öğenin yeni adı ve varsa sorunu
-pub fn plan(rule: &Rule, items: &[Item]) -> Vec<(String, Option<Problem>)> {
+/// Klasör ve içindeki ad
+pub type Names = HashSet<(PathBuf, String)>;
+
+/// Windows'ta adlar büyük/küçük harfe duyarsız
+fn key(dir: &Path, n: &str) -> (PathBuf, String) {
+    (dir.to_path_buf(), if cfg!(windows) { n.to_lowercase() } else { n.to_string() })
+}
+
+/// Öğelerin bulunduğu klasörlerdeki bütün adlar. Diski okur, arayüz iş parçacığında çağırma.
+pub fn names_beside(paths: &[PathBuf]) -> Names {
+    let dirs: HashSet<&Path> = paths.iter().filter_map(|p| p.parent()).collect();
+    dirs.into_iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(move |e| key(d, &e.file_name().to_string_lossy())))
+        .collect()
+}
+
+/// Her öğenin yeni adı ve varsa sorunu. `existing`: bkz. `names_beside`
+pub fn plan(rule: &Rule, items: &[Item], existing: &Names) -> Vec<(String, Option<Problem>)> {
     let names: Vec<String> = items.iter().enumerate().map(|(i, it)| new_name(rule, it, i)).collect();
-    // Windows'ta adlar büyük/küçük harfe duyarsız
-    let key = |dir: &Path, n: &str| (dir.to_path_buf(), if cfg!(windows) { n.to_lowercase() } else { n.to_string() });
     let mut seen: HashMap<(PathBuf, String), usize> = HashMap::new();
     for (it, n) in items.iter().zip(&names) {
         *seen.entry(key(it.path.parent().unwrap_or(Path::new("")), n)).or_default() += 1;
@@ -100,7 +114,7 @@ pub fn plan(rule: &Rule, items: &[Item]) -> Vec<(String, Option<Problem>)> {
                 Some(Problem::Invalid)
             } else if seen[&k] > 1 {
                 Some(Problem::Duplicate)
-            } else if !sources.contains(&k) && dir.join(&n).exists() {
+            } else if !sources.contains(&k) && existing.contains(&k) {
                 Some(Problem::Exists)
             } else {
                 None
@@ -128,7 +142,9 @@ pub fn apply(pairs: &[(PathBuf, PathBuf)]) -> Result<(), String> {
         }
     }
     for (i, (_, b, t)) in pairs.iter().enumerate() {
-        if let Err(e) = std::fs::rename(t, b) {
+        // Eski adlar boşaldı; hedefte hâlâ duran öğe bu işin parçası değildir
+        let r = if b.exists() { Err(crate::fsutil::already_exists(b)) } else { std::fs::rename(t, b) };
+        if let Err(e) = r {
             for (_, b, t) in &pairs[..i] {
                 let _ = std::fs::rename(b, t);
             }
@@ -169,10 +185,10 @@ mod tests {
     #[test]
     fn plan_finds_duplicates_and_invalid_names() {
         let r = Rule { template: "same".into(), ..Rule::default() };
-        let p = plan(&r, &[item("d/a.txt"), item("d/b.txt")]);
+        let p = plan(&r, &[item("d/a.txt"), item("d/b.txt")], &Names::new());
         assert!(p.iter().all(|(_, pr)| *pr == Some(Problem::Duplicate)));
         let bad = Rule { template: "a:b".into(), ..Rule::default() };
-        assert_eq!(plan(&bad, &[item("d/a.txt")])[0].1, Some(Problem::Invalid));
+        assert_eq!(plan(&bad, &[item("d/a.txt")], &Names::new())[0].1, Some(Problem::Invalid));
     }
 
     #[test]
@@ -185,7 +201,12 @@ mod tests {
         std::fs::write(root.join("c.txt"), "C").unwrap();
         // b → c çakışır, c listede değil
         let r = Rule { find: "b".into(), replace: "c".into(), ..Rule::default() };
-        assert_eq!(plan(&r, &[item(root.join("b.txt").to_str().unwrap())])[0].1, Some(Problem::Exists));
+        let b = root.join("b.txt");
+        assert_eq!(plan(&r, &[item(b.to_str().unwrap())], &names_beside(&[b.clone()]))[0].1, Some(Problem::Exists));
+        // Liste eskimiş olsa da c'nin üzerine yazılmaz, b eski adına döner
+        assert!(apply(&[(b.clone(), root.join("c.txt"))]).is_err());
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "B");
+        assert_eq!(std::fs::read_to_string(root.join("c.txt")).unwrap(), "C");
         let pairs = [(root.join("a.txt"), root.join("b.txt")), (root.join("b.txt"), root.join("a.txt"))];
         apply(&pairs).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "B");

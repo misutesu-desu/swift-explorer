@@ -39,6 +39,85 @@ pub struct DriveInfo {
     pub total: u64,
 }
 
+fn locale_info(locale: *const u16, kind: u32) -> String {
+    let mut buf = [0u16; 80];
+    unsafe { windows_sys::Win32::Globalization::GetLocaleInfoEx(locale, kind, buf.as_mut_ptr(), buf.len() as i32) };
+    utf16_until_nul(&buf)
+}
+
+fn region_of(locale: *const u16) -> crate::format::Region {
+    use windows_sys::Win32::Globalization::{LOCALE_SDECIMAL, LOCALE_SGROUPING, LOCALE_STHOUSAND};
+    crate::format::Region {
+        decimal: locale_info(locale, LOCALE_SDECIMAL),
+        group: locale_info(locale, LOCALE_STHOUSAND),
+        rest: if locale_info(locale, LOCALE_SGROUPING).starts_with("3;2") { 2 } else { 3 },
+    }
+}
+
+fn date_time_of(locale: *const u16, t: &chrono::DateTime<chrono::Local>) -> String {
+    use chrono::{Datelike, Timelike};
+    use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
+    let st = windows_sys::Win32::Foundation::SYSTEMTIME {
+        wYear: t.year() as u16,
+        wMonth: t.month() as u16,
+        wDayOfWeek: t.weekday().num_days_from_sunday() as u16,
+        wDay: t.day() as u16,
+        wHour: t.hour() as u16,
+        wMinute: t.minute() as u16,
+        wSecond: t.second() as u16,
+        wMilliseconds: 0,
+    };
+    let (mut date, mut time) = ([0u16; 80], [0u16; 80]);
+    unsafe {
+        GetDateFormatEx(locale, DATE_SHORTDATE, &st, std::ptr::null(), date.as_mut_ptr(), date.len() as i32, std::ptr::null());
+        GetTimeFormatEx(locale, TIME_NOSECONDS, &st, std::ptr::null(), time.as_mut_ptr(), time.len() as i32);
+    }
+    format!("{} {}", utf16_until_nul(&date), utf16_until_nul(&time))
+}
+
+/// Kullanıcının bölge ayarındaki sayı yazımı
+pub fn region() -> crate::format::Region {
+    region_of(std::ptr::null())
+}
+
+/// Kullanıcının bölge ayarındaki kısa tarih ve saat
+pub fn date_time(t: &chrono::DateTime<chrono::Local>) -> String {
+    date_time_of(std::ptr::null(), t)
+}
+
+/// Görev çubuğu düğmesindeki ilerleme: yüzde ve hata olup olmadığı; `None` çubuğu kaldırır.
+/// Gezgin yanıt vermezse çağrı bekleyebilir, bu yüzden ayrı iş parçacığında yapılır.
+pub fn taskbar_progress(hwnd: isize, progress: Option<(u32, bool)>) {
+    use std::sync::{mpsc, OnceLock};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_ERROR, TBPF_NOPROGRESS, TBPF_NORMAL};
+    static TX: OnceLock<mpsc::Sender<(isize, Option<(u32, bool)>)>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            crate::shell::init_worker_thread();
+            let Ok(bar) = (unsafe { CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) }) else { return };
+            if unsafe { bar.HrInit() }.is_err() {
+                return;
+            }
+            for (hwnd, progress) in rx {
+                let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut _);
+                unsafe {
+                    let _ = match progress {
+                        Some((percent, failed)) => {
+                            let _ = bar.SetProgressValue(hwnd, percent as u64, 100);
+                            bar.SetProgressState(hwnd, if failed { TBPF_ERROR } else { TBPF_NORMAL })
+                        }
+                        None => bar.SetProgressState(hwnd, TBPF_NOPROGRESS),
+                    };
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.send((hwnd, progress));
+}
+
 /// Takılı sürücü harflerinin bit maskesi. USB takılıp çıkarılınca değişir, ucuzdur.
 pub fn drive_mask() -> u64 {
     unsafe { GetLogicalDrives() as u64 }
@@ -99,6 +178,81 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
     let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, &mut total, &mut free) };
     (ok != 0).then_some((avail, total))
+}
+
+/// İki yol diskte aynı dosya ya da klasör mü. Büyük/küçük harf farkı, bağlantı noktası ve
+/// sabit bağlantı yüzünden yollara bakmak yetmez.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS};
+    let id = |p: &Path| {
+        let f = std::fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p).ok()?;
+        let mut i: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle().cast(), &mut i) } != 0;
+        let index = (i.nFileIndexHigh, i.nFileIndexLow);
+        // Bazı ağ sürücüleri kimlik vermez
+        (ok && index != (0, 0)).then_some((i.dwVolumeSerialNumber, index, i.nFileSizeHigh, i.nFileSizeLow, filetime_u64(i.ftCreationTime)))
+    };
+    match (id(a), id(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y),
+    }
+}
+
+/// Yol dönmeyen (SSD, NVMe) sabit bir diskte mi. Çıkarılabilir, ağdaki ya da bunu bildirmeyen
+/// diskte `false`.
+pub fn no_seek_penalty(path: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    const DRIVE_FIXED: u32 = 3;
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const SEEK_PENALTY_PROPERTY: u32 = 7;
+    /// DEVICE_SEEK_PENALTY_DESCRIPTOR
+    #[repr(C)]
+    struct SeekPenalty {
+        version: u32,
+        size: u32,
+        incurs: u8,
+    }
+    // Bağlantı noktası başka bir diske gidebilir
+    let Ok(real) = std::fs::canonicalize(path) else { return false };
+    let real = wide(real.as_os_str());
+    let mut mount = vec![0u16; real.len() + 1];
+    let mut volume = [0u16; 64];
+    unsafe {
+        if GetVolumePathNameW(real.as_ptr(), mount.as_mut_ptr(), mount.len() as u32) == 0
+            || GetDriveTypeW(mount.as_ptr()) != DRIVE_FIXED
+            || GetVolumeNameForVolumeMountPointW(mount.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) == 0
+        {
+            return false;
+        }
+        // Sondaki eğik çizgiyle birimin kendisi değil kök klasörü açılır
+        let end = volume.iter().position(|&c| c == 0).unwrap_or(1) - 1;
+        volume[end] = 0;
+        let h = CreateFileW(volume.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if h == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        // STORAGE_PROPERTY_QUERY: özellik, sorgu türü, ek veri
+        let query = [SEEK_PENALTY_PROPERTY, 0, 0];
+        let mut out = SeekPenalty { version: 0, size: 0, incurs: 1 };
+        let mut len = 0;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            query.as_ptr().cast(),
+            std::mem::size_of_val(&query) as u32,
+            (&mut out as *mut SeekPenalty).cast(),
+            std::mem::size_of::<SeekPenalty>() as u32,
+            &mut len,
+            std::ptr::null_mut(),
+        ) != 0;
+        CloseHandle(h);
+        ok && out.version != 0 && out.size != 0 && out.incurs == 0
+    }
 }
 
 /// Windows'un kendi "Özellikler" penceresini açar.
@@ -190,13 +344,11 @@ pub fn run_terminal(name: &str, args: &str, dir: &Path) -> bool {
     cmd.spawn().is_ok()
 }
 
-/// egui, panoda metin yoksa Ctrl+V için hiç olay üretmiyor; bu yüzden tuşu doğrudan soruyoruz.
-pub fn ctrl_v_down() -> bool {
-    unsafe {
-        let ctrl = GetAsyncKeyState(0x11) as u16 & 0x8000 != 0;
-        let v = GetAsyncKeyState(0x56) as u16 & 0x8000 != 0;
-        ctrl && v
-    }
+/// egui, panoda metin yoksa Ctrl+V için hiç olay üretmiyor; Shift+Insert de aynı; bu yüzden tuşları doğrudan soruyoruz.
+pub fn paste_down() -> bool {
+    let down = |vk: i32| unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 };
+    let (shift, ctrl, insert, v) = (0x10, 0x11, 0x2D, 0x56);
+    down(ctrl) && down(v) || down(shift) && down(insert)
 }
 
 // ---------- Pano (CF_HDROP) — Explorer ile karşılıklı kopyala/yapıştır ----------
@@ -692,5 +844,20 @@ mod tests {
         assert_eq!(command_exe(r#""C:\Apps\Swift Explorer\SwiftExplorer.exe" "%1""#), Some(PathBuf::from(r"C:\Apps\Swift Explorer\SwiftExplorer.exe")));
         assert_eq!(command_exe(r#""C:\SwiftExplorer.exe""#), Some(PathBuf::from(r"C:\SwiftExplorer.exe")));
         assert_eq!(command_exe(r"C:\SwiftExplorer.exe %1"), None);
+    }
+
+    #[test]
+    fn formats_follow_the_given_locale() {
+        use super::*;
+        use chrono::TimeZone;
+        let t = chrono::Local.with_ymd_and_hms(2024, 3, 5, 14, 7, 9).unwrap();
+        for (name, decimal, group, rest, text) in [("de-DE", ",", ".", 3, "05.03.2024 14:07"), ("en-GB", ".", ",", 3, "05/03/2024 14:07"), ("hi-IN", ".", ",", 2, "")] {
+            let locale = wide(OsStr::new(name));
+            let r = region_of(locale.as_ptr());
+            assert_eq!((r.decimal.as_str(), r.group.as_str(), r.rest), (decimal, group, rest), "{name}");
+            if !text.is_empty() {
+                assert_eq!(date_time_of(locale.as_ptr(), &t), text);
+            }
+        }
     }
 }

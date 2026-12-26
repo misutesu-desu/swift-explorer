@@ -83,6 +83,26 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     Some((st.f_bavail as u64 * frsize, st.f_blocks as u64 * frsize))
 }
 
+/// İki yol diskte aynı dosya ya da klasör mü (bağlantılar izlenir)
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino()));
+    matches!((id(a), id(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Yol dönmeyen (SSD, NVMe) sabit bir diskte mi. Çıkarılabilir, ağdaki ya da bunu bildirmeyen
+/// diskte `false`.
+pub fn no_seek_penalty(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(md) = std::fs::metadata(path) else { return false };
+    let (major, minor) = (libc::major(md.dev()), libc::minor(md.dev()));
+    let Ok(dev) = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")) else { return false };
+    // Bölümün kendi kuyruğu yok, bilgiler üst klasördeki diskte
+    let disk = if dev.join("partition").exists() { dev.join("..") } else { dev };
+    let is_zero = |f: &str| std::fs::read_to_string(disk.join(f)).is_ok_and(|s| s.trim() == "0");
+    is_zero("queue/rotational") && is_zero("removable")
+}
+
 fn file_uri(p: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut s = String::from("file://");
@@ -205,7 +225,7 @@ pub fn run_terminal(name: &str, args: &str, dir: &Path) -> bool {
 }
 
 /// Windows'ta tuş doğrudan sorulur; burada Ctrl+V egui'nin yapıştırma olayından gelir.
-pub fn ctrl_v_down() -> bool {
+pub fn paste_down() -> bool {
     false
 }
 
@@ -280,6 +300,18 @@ pub fn serve(_ctx: egui::Context) -> bool {
 }
 
 pub fn park(_hwnd: isize) {}
+
+/// Arayüz dilinin sayı yazımı
+pub fn region() -> crate::format::Region {
+    crate::format::Region { decimal: crate::i18n::t(",").into(), group: crate::i18n::t(".").into(), rest: 3 }
+}
+
+/// Arayüz dilinin kısa tarih ve saati
+pub fn date_time(t: &chrono::DateTime<chrono::Local>) -> String {
+    t.format(crate::i18n::t("%d.%m.%Y %H:%M")).to_string()
+}
+
+pub fn taskbar_progress(_hwnd: isize, _progress: Option<(u32, bool)>) {}
 
 pub fn take_parked() -> bool {
     false

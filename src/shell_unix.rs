@@ -167,18 +167,39 @@ pub struct ShellEntry {
     pub children: Vec<ShellEntry>,
 }
 
-pub struct ShellMenu {
-    pub items: Vec<ShellEntry>,
+#[allow(dead_code)]
+pub enum MenuItems<'a> {
+    Loading,
+    Ready(&'a [ShellEntry]),
+    Missing,
 }
 
+pub struct ShellMenu;
+
 impl ShellMenu {
-    pub fn query(_paths: &[PathBuf], _ctx: &egui::Context) -> Option<ShellMenu> {
-        None
+    pub fn new(_ctx: &egui::Context) -> ShellMenu {
+        ShellMenu
     }
 
-    pub fn invoke(&self, _hwnd: isize, _id: u32) -> MenuResult {
-        MenuResult::None
+    pub fn warm_up(&mut self) {}
+
+    pub fn request(&mut self, _paths: Vec<PathBuf>) {}
+
+    pub fn release(&mut self) {}
+
+    pub fn poll(&mut self) -> bool {
+        false
     }
+
+    pub fn items(&self, _path: &Path) -> MenuItems<'_> {
+        MenuItems::Missing
+    }
+
+    pub fn entries(&self) -> &[ShellEntry] {
+        &[]
+    }
+
+    pub fn invoke(&mut self, _hwnd: isize, _id: u32) {}
 }
 
 pub fn drag_out(_paths: &[PathBuf]) -> bool {
