@@ -145,17 +145,23 @@ impl App {
     /// Kilidi kalkan öğeleri ilk hangi iş için seçildilerse onunla yeniden dener
     pub(super) fn retry_locked(&mut self, items: Vec<(PathBuf, Retry)>) {
         let mut kinds: Vec<Retry> = Vec::new();
-        for (_, r) in &items {
-            if !kinds.contains(r) {
+        let mut sources = Vec::new();
+        for (p, r) in &items {
+            if let Retry::RemoveSource(left) = r {
+                sources.push((p.clone(), left.clone()));
+            } else if !kinds.contains(r) {
                 kinds.push(r.clone());
             }
+        }
+        if !sources.is_empty() {
+            self.push_job(fsutil::spawn_remove_sources(sources, self.ctx.clone()), false);
         }
         for kind in kinds {
             let paths: Vec<PathBuf> = items.iter().filter(|(_, r)| *r == kind).map(|(p, _)| p.clone()).collect();
             let ctx = self.ctx.clone();
             match kind {
                 Retry::Delete { permanent } => self.push_job(fsutil::spawn_delete(paths, permanent, ctx), false),
-                Retry::RemoveSource => self.push_job(fsutil::spawn_delete(paths, true, ctx), false),
+                Retry::RemoveSource(_) => {}
                 Retry::Transfer { dest, cut } => self.start_transfer(paths, dest, cut),
             }
         }

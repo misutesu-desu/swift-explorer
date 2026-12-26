@@ -435,6 +435,7 @@ static TABLE: &[(&str, &str)] = &[
     ("{}: {} öğe → {}", "{}: {} items → {}"),
     ("{}: klasör kendi içine kopyalanamaz", "{}: a folder can't be copied into itself"),
     ("{}: bağlantı taşınmadı, kaynakta bırakıldı", "{}: the link was not moved and stays in the source folder"),
+    ("taşınırken değişti, yeni hali kaynakta bırakıldı", "changed while being moved, the new version stays in the source folder"),
     ("Geri dönüşüm kutusunda bulunamadı", "Not found in the Recycle Bin"),
     ("Kalıcı siliniyor", "Deleting permanently"),
     ("Geri dönüşüm kutusuna", "To Recycle Bin"),

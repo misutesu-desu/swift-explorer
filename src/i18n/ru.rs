@@ -276,6 +276,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("{}: {} öğe → {}", "{}: {} эл. → {}"),
     ("{}: klasör kendi içine kopyalanamaz", "{}: папку нельзя скопировать в саму себя"),
     ("{}: bağlantı taşınmadı, kaynakta bırakıldı", "{}: ссылка не перемещена и осталась в исходной папке"),
+    ("taşınırken değişti, yeni hali kaynakta bırakıldı", "изменён во время перемещения, новая версия осталась в исходной папке"),
     ("Geri dönüşüm kutusunda bulunamadı", "Не найдено в корзине"),
     ("Kalıcı siliniyor", "Удаление навсегда"),
     ("Geri dönüşüm kutusuna", "В корзину"),

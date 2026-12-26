@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-const FILE_NAME: &str = ".swift-explorer-folder-lock-v1";
+pub const FILE_NAME: &str = ".swift-explorer-folder-lock-v1";
 const ITERATIONS: u32 = 600_000;
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]

@@ -276,6 +276,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("{}: {} öğe → {}", "{}: {} Elemente → {}"),
     ("{}: klasör kendi içine kopyalanamaz", "{}: Ein Ordner kann nicht in sich selbst kopiert werden"),
     ("{}: bağlantı taşınmadı, kaynakta bırakıldı", "{}: Die Verknüpfung wurde nicht verschoben und bleibt im Quellordner"),
+    ("taşınırken değişti, yeni hali kaynakta bırakıldı", "wurde während des Verschiebens geändert, die neue Fassung bleibt im Quellordner"),
     ("Geri dönüşüm kutusunda bulunamadı", "Im Papierkorb nicht gefunden"),
     ("Kalıcı siliniyor", "Wird endgültig gelöscht"),
     ("Geri dönüşüm kutusuna", "In den Papierkorb"),

@@ -631,7 +631,16 @@ pub enum Retry {
     Delete { permanent: bool },
     Transfer { dest: PathBuf, cut: bool },
     /// Taşımada kopya diske yazıldı, yalnızca kaynağın silinmesi kaldı
-    RemoveSource,
+    RemoveSource(Leftover),
+}
+
+/// Kopyalanmış ama silinememiş kaynak
+#[derive(Clone, PartialEq)]
+pub struct Leftover {
+    /// Dosyanın kopyalanan hali, klasörde yok
+    copied: Option<(u64, Option<SystemTime>)>,
+    /// Öğe silinince boşalabilecek klasörler, alttaki önce
+    dirs: Arc<[PathBuf]>,
 }
 
 /// Kilit sorgusu her hatada klasör tarar; çok hatalı işte süreyi sınırlar
@@ -692,7 +701,8 @@ impl Job {
     /// Hatayı kaydeder; öğeyi bir program açık tutuyorsa onu da
     fn path_err(&self, path: &Path, retry: Retry, e: String, checks: &mut usize) {
         self.err(e);
-        if *checks >= LOCK_CHECKS {
+        // Değiştiği için bırakılan dosyada bekleyecek bir kilit yok
+        if *checks >= LOCK_CHECKS || matches!(&retry, Retry::RemoveSource(Leftover { copied: Some(c), .. }) if stamp(path).is_ok_and(|now| now != *c)) {
             return;
         }
         *checks += 1;
@@ -769,8 +779,6 @@ struct Source {
     /// Gezilen kaynak klasörler, üstteki önce
     dirs: Vec<PathBuf>,
     new_dirs: Vec<PathBuf>,
-    /// Hedefte karşılığı olduğu için kopyalanmayan ama taşımada silinebilecek dosyalar
-    dropped: Vec<PathBuf>,
     /// Bir şey kopyalanamadı: taşımada kaynağa dokunulmaz
     incomplete: bool,
     /// Kendisi aktarılamadı ya da iş iptal edildi
@@ -854,9 +862,8 @@ impl Planner<'_> {
         let is_dir = attributes(src, &md) & ATTR_DIR != 0;
         match self.resolve(src, is_dir, dst, inherit, fresh) {
             Place::At { dst, new, inherit } => self.place(src, &md, dst, new, inherit, new && !fresh, at, source, false)?,
-            Place::Skip => {}
+            Place::Skip | Place::Marker => {}
             Place::Itself => at.incomplete = true,
-            Place::Marker => at.dropped.push(src.to_path_buf()),
         }
         Ok(())
     }
@@ -930,6 +937,56 @@ pub fn read_entry(path: &Path) -> Option<Entry> {
 
 /// Bundan büyük dosyalar parça parça kopyalanır: ilerleme görünür, iptal hemen işler
 const BIG_FILE: u64 = 32 * 1024 * 1024;
+
+/// Dosyanın kopyalandığındaki haliyle karşılaştırılacak boyutu ve tarihi
+fn stamp(p: &Path) -> io::Result<(u64, Option<SystemTime>)> {
+    fs::symlink_metadata(p).map(|md| (md.len(), md.modified().ok()))
+}
+
+/// Kopyası alınmış kaynağı siler. Kopyadan sonra değişen dosya ve içine bir şey eklenen klasör kalır.
+fn remove_source(p: &Path, copied: Option<(u64, Option<SystemTime>)>) -> io::Result<()> {
+    let Some(copied) = copied else { return fs::remove_dir(p) };
+    if stamp(p)? != copied {
+        return Err(io::Error::other(crate::i18n::t("taşınırken değişti, yeni hali kaynakta bırakıldı")));
+    }
+    fs::remove_file(p)
+}
+
+/// Taşımadan sonra boşalan kaynak klasörleri siler. Klasör şifresi, altında tek bir dosya bile
+/// kaldıysa yerinde durur.
+fn remove_empty(dirs: &[PathBuf]) -> Vec<(PathBuf, io::Error)> {
+    let mut failed = Vec::new();
+    for d in dirs {
+        let Ok(left) = fs::read_dir(d).and_then(|r| r.map(|e| e.map(|e| e.path())).collect::<io::Result<Vec<_>>>()) else { continue };
+        if !left.iter().all(|p| crate::folder_lock::is_marker(p)) {
+            continue;
+        }
+        if let Err(e) = left.iter().try_for_each(fs::remove_file).and_then(|_| fs::remove_dir(d)) {
+            failed.push((d.clone(), e));
+        }
+    }
+    failed
+}
+
+/// Kilidi kalkan kaynakları siler
+pub fn spawn_remove_sources(items: Vec<(PathBuf, Leftover)>, ctx: egui::Context) -> Arc<Job> {
+    let job = Job::new(crate::i18n::tf("{}: {} öğe", &[&crate::i18n::t("Kalıcı siliniyor"), &items.len()]), JobKind::Delete);
+    let j = job.clone();
+    thread::spawn(move || {
+        let mut checks = 0;
+        for (p, left) in &items {
+            if let Err(e) = remove_source(p, left.copied) {
+                j.path_err(p, Retry::RemoveSource(left.clone()), format!("{}: {e}", p.display()), &mut checks);
+            }
+        }
+        for (_, left) in &items {
+            remove_empty(&left.dirs);
+        }
+        j.finish();
+        ctx.request_repaint();
+    });
+    job
+}
 
 static TEMP_COPIES: AtomicUsize = AtomicUsize::new(0);
 
@@ -1139,7 +1196,6 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
             created: Vec::new(),
             dirs: Vec::new(),
             new_dirs: Vec::new(),
-            dropped: Vec::new(),
             incomplete: false,
             failed: false,
         };
@@ -1163,7 +1219,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
 
     let mut written = Vec::new();
     // Taşımada kaynaktan silinecek dosyalar
-    let mut copied: Vec<Vec<PathBuf>> = sources.iter().map(|_| Vec::new()).collect();
+    let mut copied: Vec<Vec<(PathBuf, u64, Option<SystemTime>)>> = sources.iter().map(|_| Vec::new()).collect();
     for (t, r) in tasks.into_iter().zip(results) {
         let at = &mut sources[t.source];
         match r {
@@ -1172,7 +1228,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
                     at.created.push((t.src.clone(), t.dst.clone()));
                 }
                 if cut {
-                    copied[t.source].push(t.src);
+                    copied[t.source].push((t.src, t.len, t.modified));
                 }
                 written.push(t.dst);
             }
@@ -1210,16 +1266,18 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
                 continue;
             }
             // Klasör topluca silinmez: atlanan ya da iş sürerken eklenen dosyalar kaynakta kalır
-            for f in files.into_iter().chain(at.dropped) {
-                if let Err(e) = fs::remove_file(&f) {
-                    j.path_err(&f, Retry::RemoveSource, format!("{}: {e}", f.display()), &mut checks);
+            let dirs: Arc<[PathBuf]> = at.dirs.into_iter().rev().collect();
+            for (f, len, modified) in files {
+                if !dirs.is_empty() && crate::folder_lock::is_marker(&f) {
+                    continue;
+                }
+                let copied = Some((len, modified));
+                if let Err(e) = remove_source(&f, copied) {
+                    j.path_err(&f, Retry::RemoveSource(Leftover { copied, dirs: dirs.clone() }), format!("{}: {e}", f.display()), &mut checks);
                 }
             }
-            for d in at.dirs.iter().rev() {
-                let Err(e) = fs::remove_dir(d) else { continue };
-                if fs::read_dir(d).is_ok_and(|mut left| left.next().is_none()) {
-                    j.path_err(d, Retry::RemoveSource, format!("{}: {e}", d.display()), &mut checks);
-                }
+            for (d, e) in remove_empty(&dirs) {
+                j.path_err(&d, Retry::RemoveSource(Leftover { copied: None, dirs: dirs.clone() }), format!("{}: {e}", d.display()), &mut checks);
             }
         }
         j.pairs.lock().unwrap().extend(at.created);
@@ -2004,6 +2062,12 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    fn wait(job: &Job) {
+        while !job.finished.load(Relaxed) {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn test_dir(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("swift-explorer-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -2057,6 +2121,40 @@ mod tests {
         assert_eq!(fs::metadata(root.join("old")).unwrap().len(), BIG_FILE);
         fs::remove_file(root.join("part")).unwrap();
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_source_saved_after_the_copy_is_not_deleted() {
+        let root = test_dir("saved");
+        let file = root.join("d/a.txt");
+        put(file.clone(), "eski");
+        let left = Leftover { copied: Some(stamp(&file).unwrap()), dirs: vec![root.join("d")].into() };
+        put(file.clone(), "yeni hali");
+        let job = spawn_remove_sources(vec![(file.clone(), left)], egui::Context::default());
+        wait(&job);
+        assert_eq!(job.errors.lock().unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "yeni hali");
+        let left = Leftover { copied: Some(stamp(&file).unwrap()), dirs: vec![root.join("d")].into() };
+        wait(&spawn_remove_sources(vec![(file, left)], egui::Context::default()));
+        assert!(!root.join("d").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn files_left_behind_stay_locked() {
+        let root = test_dir("locked");
+        let src = root.join("from/p");
+        put(src.join("keep"), "yeni");
+        put(src.join("go"), "yeni");
+        put(src.join(crate::folder_lock::FILE_NAME), "kilit");
+        put(root.join("to/p/keep"), "eski");
+        let each = [(src.join("keep"), Conflict::Skip)].into_iter().collect();
+        wait(&spawn_transfer(vec![src.clone()], root.join("to"), true, Decisions { each, other: Conflict::KeepBoth }, egui::Context::default()));
+        assert!(src.join("keep").exists() && src.join(crate::folder_lock::FILE_NAME).exists() && !src.join("go").exists());
+        fs::remove_file(root.join("to/p/keep")).unwrap();
+        wait(&spawn_transfer(vec![src.clone()], root.join("to"), true, Conflict::KeepBoth, egui::Context::default()));
+        assert!(!src.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
