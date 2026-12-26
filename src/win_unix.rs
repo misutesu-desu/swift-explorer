@@ -90,6 +90,19 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     matches!((id(a), id(b)), (Ok(x), Ok(y)) if x == y)
 }
 
+/// Yol dönmeyen (SSD, NVMe) sabit bir diskte mi. Çıkarılabilir, ağdaki ya da bunu bildirmeyen
+/// diskte `false`.
+pub fn no_seek_penalty(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(md) = std::fs::metadata(path) else { return false };
+    let (major, minor) = (libc::major(md.dev()), libc::minor(md.dev()));
+    let Ok(dev) = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")) else { return false };
+    // Bölümün kendi kuyruğu yok, bilgiler üst klasördeki diskte
+    let disk = if dev.join("partition").exists() { dev.join("..") } else { dev };
+    let is_zero = |f: &str| std::fs::read_to_string(disk.join(f)).is_ok_and(|s| s.trim() == "0");
+    is_zero("queue/rotational") && is_zero("removable")
+}
+
 fn file_uri(p: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut s = String::from("file://");

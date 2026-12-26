@@ -908,6 +908,19 @@ fn copy_file(t: &CopyTask, job: &Job) -> io::Result<()> {
     Ok(())
 }
 
+/// Küçük dosyada süre aç kapa beklemesine gider, dönmeyen diskte bunlar üst üste bindirilir.
+/// Dönen diskte kafa dosyalar arasında gidip geldiği için paralel kopya daha yavaştır.
+const COPY_THREADS: usize = 8;
+
+/// `fast`: kaynak ve hedef dönmeyen sabit diskte mi, yalnızca gerekirse sorulur
+fn copy_files(tasks: &[CopyTask], job: &Job, fast: impl FnOnce() -> bool) -> Vec<io::Result<()>> {
+    let small = tasks.iter().filter(|t| t.len < BIG_FILE).count();
+    let pool = (small > 1 && fast()).then(|| rayon::ThreadPoolBuilder::new().num_threads(small.min(COPY_THREADS)).build().ok()).flatten();
+    let Some(pool) = pool else { return tasks.iter().map(|t| copy_file(t, job)).collect() };
+    let done: Vec<Option<io::Result<()>>> = pool.install(|| tasks.par_iter().map(|t| (t.len < BIG_FILE).then(|| copy_file(t, job))).collect());
+    tasks.iter().zip(done).map(|(t, r)| r.unwrap_or_else(|| copy_file(t, job))).collect()
+}
+
 /// Yazılanları işletim sisteminin önbelleğinden diske indirir, terminaldeki `sync` gibi.
 /// Bu olmadan iş bittiğinde veri hâlâ bellekte olabilir; USB bellek o anda çıkarılırsa
 /// dosyalar yarım ya da boş kalır.
@@ -1045,7 +1058,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
     }
     let tasks = plan.tasks;
     j.total.store(tasks.iter().map(|t| t.len).sum(), Relaxed);
-    let results: Vec<io::Result<()>> = tasks.iter().map(|t| copy_file(t, j)).collect();
+    let results = copy_files(&tasks, j, || dests.iter().chain(same_dirs.keys().map(|(from, _)| from)).all(|p| crate::win::no_seek_penalty(p)));
 
     let mut written = Vec::new();
     // Taşımada yalnızca bir kısmı kalacak kaynakların silinecek dosyaları
@@ -1536,6 +1549,78 @@ mod tests {
         let mut made: Vec<PathBuf> = job.pairs.lock().unwrap().iter().map(|(_, d)| d.clone()).collect();
         made.sort();
         assert_eq!(made, [dest.join("project/new.txt"), dest.join("project/sub")]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn parallel_copy_reports_the_missing_file_and_finishes_the_rest() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-parallel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let task = |i: usize, len: u64| CopyTask { src: root.join(format!("{i}")), dst: root.join(format!("{i}.out")), len, modified: None, source: 0, top: false, new: true, record: true };
+        let mut tasks: Vec<CopyTask> = (0..200).map(|i| task(i, 1)).collect();
+        // Büyük dosya paralel turun dışında kalır ama sonucu kendi sırasında döner
+        tasks[50].len = BIG_FILE;
+        for t in tasks.iter().filter(|t| t.src != root.join("120")) {
+            fs::write(&t.src, t.src.to_string_lossy().as_bytes()).unwrap();
+        }
+        let job = Job::new(String::new(), JobKind::Transfer);
+        let results = copy_files(&tasks, &job, || true);
+        for (i, (t, r)) in tasks.iter().zip(&results).enumerate() {
+            assert_eq!(r.is_ok(), i != 120);
+            assert_eq!(fs::read(&t.dst).ok(), fs::read(&t.src).ok());
+        }
+        assert_eq!(job.files.load(Relaxed), 199);
+        job.cancel.store(true, Relaxed);
+        assert!(copy_files(&tasks, &job, || true).iter().all(|r| r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)));
+        job.finish();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_move_of_many_files_keeps_the_source_when_one_is_missing() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-move-many-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, dest) = (root.join("from/project"), root.join("to"));
+        fs::create_dir_all(&src).unwrap();
+        // Hedef klasör önceden var: yeniden adlandırma değil, dosya dosya kopya yapılır
+        fs::create_dir_all(dest.join("project/57")).unwrap();
+        for i in 0..100 {
+            fs::write(src.join(i.to_string()), b"veri").unwrap();
+        }
+        let job = run(vec![src.clone()], dest.clone(), true);
+        assert_eq!(job.errors.lock().unwrap().len(), 1);
+        assert_eq!(fs::read_dir(&src).unwrap().count(), 100);
+        assert_eq!(fs::read_dir(dest.join("project")).unwrap().count(), 100);
+        assert!(job.pairs.lock().unwrap().is_empty());
+        // Engel kalkınca aynı taşıma kaynağı da siler
+        fs::remove_dir(dest.join("project/57")).unwrap();
+        let job = run(vec![src.clone()], dest.clone(), true);
+        assert!(job.errors.lock().unwrap().is_empty());
+        assert!(!src.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "ölçüm"]
+    fn measure_small_file_copy() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-speed-{}", std::process::id()));
+        fs::create_dir_all(root.join("from")).unwrap();
+        for i in 0..3000 {
+            fs::write(root.join(format!("from/{i}")), vec![1u8; 8192]).unwrap();
+        }
+        println!("no_seek_penalty: {}", crate::win::no_seek_penalty(&root));
+        for (to, fast) in [("warm", false), ("one", false), ("many", true), ("one2", false), ("many2", true)] {
+            fs::create_dir_all(root.join(to)).unwrap();
+            let tasks: Vec<CopyTask> = (0..3000)
+                .map(|i| CopyTask { src: root.join(format!("from/{i}")), dst: root.join(format!("{to}/{i}")), len: 8192, modified: None, source: 0, top: false, new: true, record: true })
+                .collect();
+            let job = Job::new(String::new(), JobKind::Transfer);
+            let t = Instant::now();
+            assert!(copy_files(&tasks, &job, || fast).iter().all(|r| r.is_ok()));
+            println!("{to}: {:?}", t.elapsed());
+            job.finish();
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

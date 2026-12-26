@@ -200,6 +200,61 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Yol dönmeyen (SSD, NVMe) sabit bir diskte mi. Çıkarılabilir, ağdaki ya da bunu bildirmeyen
+/// diskte `false`.
+pub fn no_seek_penalty(path: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    const DRIVE_FIXED: u32 = 3;
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const SEEK_PENALTY_PROPERTY: u32 = 7;
+    /// DEVICE_SEEK_PENALTY_DESCRIPTOR
+    #[repr(C)]
+    struct SeekPenalty {
+        version: u32,
+        size: u32,
+        incurs: u8,
+    }
+    // Bağlantı noktası başka bir diske gidebilir
+    let Ok(real) = std::fs::canonicalize(path) else { return false };
+    let real = wide(real.as_os_str());
+    let mut mount = vec![0u16; real.len() + 1];
+    let mut volume = [0u16; 64];
+    unsafe {
+        if GetVolumePathNameW(real.as_ptr(), mount.as_mut_ptr(), mount.len() as u32) == 0
+            || GetDriveTypeW(mount.as_ptr()) != DRIVE_FIXED
+            || GetVolumeNameForVolumeMountPointW(mount.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) == 0
+        {
+            return false;
+        }
+        // Sondaki eğik çizgiyle birimin kendisi değil kök klasörü açılır
+        let end = volume.iter().position(|&c| c == 0).unwrap_or(1) - 1;
+        volume[end] = 0;
+        let h = CreateFileW(volume.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if h == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        // STORAGE_PROPERTY_QUERY: özellik, sorgu türü, ek veri
+        let query = [SEEK_PENALTY_PROPERTY, 0, 0];
+        let mut out = SeekPenalty { version: 0, size: 0, incurs: 1 };
+        let mut len = 0;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            query.as_ptr().cast(),
+            std::mem::size_of_val(&query) as u32,
+            (&mut out as *mut SeekPenalty).cast(),
+            std::mem::size_of::<SeekPenalty>() as u32,
+            &mut len,
+            std::ptr::null_mut(),
+        ) != 0;
+        CloseHandle(h);
+        ok && out.version != 0 && out.size != 0 && out.incurs == 0
+    }
+}
+
 /// Windows'un kendi "Özellikler" penceresini açar.
 pub fn show_properties(path: &Path) {
     let file = wide(path.as_os_str());
