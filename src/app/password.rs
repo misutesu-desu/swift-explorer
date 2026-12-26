@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// Şifre işinin arka plandan dönen sonucu
+#[derive(Default)]
+pub(super) struct PasswordOutcome {
+    valid: bool,
+    /// Yeni şifreyle artık açık kalamayacak sekmeler
+    relock: Vec<u64>,
+    /// Son klasörlerden, artık şifre isteyenler
+    hide_recent: Vec<PathBuf>,
+}
+
+/// Şifresi bilinmeyen yolların sıra numaraları; denetlenemeyen de kilitli sayılır.
+/// Her yol ayrı sorulur ki erişilemeyenler birbirini beklemesin.
+fn locked_paths(paths: &[(PathBuf, Vec<FolderLock>)]) -> Vec<usize> {
+    let locked = |path: &Path, access: &[FolderLock]| !folder_lock::required(path).is_ok_and(|locks| locks.iter().all(|l| access.contains(l)));
+    std::thread::scope(|s| {
+        let checks: Vec<_> = paths.iter().map(|(path, access)| s.spawn(move || locked(path, access))).collect();
+        checks.into_iter().enumerate().filter_map(|(i, c)| c.join().unwrap_or(true).then_some(i)).collect()
+    })
+}
+
 impl App {
     pub(super) fn folder_password_dialog(&mut self, ctx: &egui::Context, mut prompt: FolderPasswordDialog) {
         use crate::i18n::{t, tf};
@@ -14,7 +34,7 @@ impl App {
         if let Some(result) = result {
             prompt.result = None;
             match result {
-                Ok(true) => {
+                Ok(outcome) if outcome.valid => {
                     match prompt.mode {
                         FolderPasswordMode::Open { action, tab, mut verified, lock } => {
                             verified.push(lock);
@@ -22,7 +42,7 @@ impl App {
                         }
                         FolderPasswordMode::Set | FolderPasswordMode::Remove(_) => {
                             for tab in &mut self.tabs {
-                                if !tab.is_lazy() && folder_lock::required(&tab.path).is_ok_and(|locks| locks.iter().any(|lock| !tab.folder_access.contains(lock))) {
+                                if outcome.relock.contains(&tab.id) {
                                     tab.relock();
                                 } else {
                                     tab.exit_search(ctx);
@@ -32,16 +52,14 @@ impl App {
                             self.preview = Preview { path: None, data: Arc::new(Mutex::new(None)) };
                             self.reset_subdirs();
                             self.lookups.restart(ctx);
-                            if matches!(prompt.mode, FolderPasswordMode::Set) {
-                                self.recent.retain(|path| folder_lock::required(path).is_ok_and(|locks| locks.is_empty()));
-                            }
+                            self.recent.retain(|path| !outcome.hide_recent.contains(path));
                             self.toast(t(if matches!(prompt.mode, FolderPasswordMode::Set) { "Klasör şifresi ayarlandı." } else { "Klasör şifresi kaldırıldı." }), false);
                             ctx.request_repaint();
                         }
                     }
                     return;
                 }
-                Ok(false) => prompt.error = Some(t("Şifre yanlış.").into()),
+                Ok(_) => prompt.error = Some(t("Şifre yanlış.").into()),
                 Err(e) => prompt.error = Some(tf("Klasör şifresi işlemi başarısız: {}", &[&e])),
             }
             prompt.focus = true;
@@ -114,6 +132,13 @@ impl App {
                 egui::TextEdit::store_state(ctx, password_id, Default::default());
                 egui::TextEdit::store_state(ctx, confirmation_id, Default::default());
                 let folder = prompt.folder.clone();
+                // Şifre değişince açık sekmeler ve son klasörler de yeniden denetlenir
+                let (ids, tabs): (Vec<u64>, Vec<_>) = if lock.is_none() || remove {
+                    self.tabs.iter().filter(|t| !t.is_lazy()).map(|t| (t.id, (t.path.clone(), t.folder_access.clone()))).unzip()
+                } else {
+                    Default::default()
+                };
+                let recent: Vec<_> = if setting { self.recent.iter().map(|p| (p.clone(), vec![])).collect() } else { vec![] };
                 let ctx = ctx.clone();
                 let (tx, rx) = std::sync::mpsc::channel();
                 prompt.result = Some(rx);
@@ -128,6 +153,22 @@ impl App {
                     } else {
                         folder_lock::create(&folder, &password).map(|()| true)
                     };
+                    let result = result.map(|valid| {
+                        if !valid {
+                            return PasswordOutcome::default();
+                        }
+                        let (relock, hide_recent) = std::thread::scope(|s| {
+                            let relock = s.spawn(|| locked_paths(&tabs));
+                            let hidden = locked_paths(&recent);
+                            // Denetim çökerse bütün sekmeler kilitlenir
+                            (relock.join().unwrap_or_else(|_| (0..tabs.len()).collect()), hidden)
+                        });
+                        PasswordOutcome {
+                            valid,
+                            relock: relock.into_iter().map(|i| ids[i]).collect(),
+                            hide_recent: hide_recent.into_iter().map(|i| recent[i].0.clone()).collect(),
+                        }
+                    });
                     let _ = tx.send(result);
                     ctx.request_repaint();
                 });

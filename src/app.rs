@@ -52,6 +52,7 @@ use keys::*;
 use lookup::*;
 use menus::*;
 use overlays::*;
+use password::PasswordOutcome;
 use sidebar::*;
 use tab_strip::*;
 use theme::*;
@@ -160,7 +161,7 @@ struct FolderPasswordDialog {
     password: String,
     confirmation: String,
     error: Option<String>,
-    result: Option<std::sync::mpsc::Receiver<std::io::Result<bool>>>,
+    result: Option<std::sync::mpsc::Receiver<std::io::Result<PasswordOutcome>>>,
     focus: bool,
 }
 
