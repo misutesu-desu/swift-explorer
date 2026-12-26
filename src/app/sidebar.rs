@@ -18,20 +18,33 @@ pub(super) fn list_subdirs(dir: &Path, show_hidden: bool) -> Vec<PathBuf> {
     v.into_iter().map(|(_, p)| p).collect()
 }
 
+/// Bir klasörün arka planda okunan alt klasörleri
+pub(super) struct Subdirs {
+    dir: PathBuf,
+    /// Okunurken gizli öğeler gösteriliyor muydu
+    hidden: bool,
+    /// Şifre istiyor; `dirs` boştur
+    locked: bool,
+    dirs: Vec<PathBuf>,
+}
+
+fn read_subdirs(dir: PathBuf, hidden: bool) -> Subdirs {
+    let locks = folder_lock::required(&dir);
+    let open = locks.as_ref().is_ok_and(|l| l.is_empty());
+    let dirs = if open { list_subdirs(&dir, hidden) } else { vec![] };
+    Subdirs { locked: locks.is_ok_and(|l| !l.is_empty()), dir, hidden, dirs }
+}
+
 impl App {
     /// Alt klasörler; henüz okunmadıysa okumayı başlatır ve şimdilik boş döner
     pub(super) fn subdirs_cached(&mut self, dir: &Path) -> Arc<[PathBuf]> {
-        if folder_lock::has_marker(dir) {
-            return Arc::from([]);
-        }
         if let Some(v) = self.subdirs.get(dir) {
             return v.clone();
         }
         if self.subdirs_pending.insert(dir.to_path_buf()) {
             let (dir, hidden, tx, ctx) = (dir.to_path_buf(), self.show_hidden, self.subdirs_tx.clone(), self.ctx.clone());
             std::thread::spawn(move || {
-                let v = if folder_lock::required(&dir).is_ok_and(|locks| locks.is_empty()) { list_subdirs(&dir, hidden) } else { vec![] };
-                let _ = tx.send((dir, hidden, v));
+                let _ = tx.send(read_subdirs(dir, hidden));
                 ctx.request_repaint();
             });
         }
@@ -39,13 +52,27 @@ impl App {
     }
 
     pub(super) fn poll_subdirs(&mut self) {
-        while let Ok((dir, hidden, v)) = self.subdirs_rx.try_recv() {
-            self.subdirs_pending.remove(&dir);
+        while let Ok(read) = self.subdirs_rx.try_recv() {
+            self.subdirs_pending.remove(&read.dir);
+            let expanded = self.tree_expanded.take_if(|p| *p == read.dir).is_some();
+            if read.locked {
+                self.tree_open.remove(&read.dir);
+                if expanded && matches!(self.dialog, Dialog::None) {
+                    self.apply(Action::Navigate(read.dir.clone()));
+                }
+            }
             // Gizli öğe ayarı bu arada değiştiyse sonuç eskidir; bir sonraki istekte yeniden okunur
-            if hidden == self.show_hidden {
-                self.subdirs.insert(dir, v.into());
+            if read.hidden == self.show_hidden {
+                self.subdirs.insert(read.dir, read.dirs.into());
             }
         }
+    }
+
+    /// Klasör şifreleri değişti: süren okumalar eski kilitlere göre yapıldığından kanal da yenilenir
+    pub(super) fn reset_subdirs(&mut self) {
+        self.subdirs.clear();
+        self.subdirs_pending.clear();
+        (self.subdirs_tx, self.subdirs_rx) = std::sync::mpsc::channel();
     }
 
     /// Gezinti bölmesi satırı (Explorer ölçüleri: 24 px yükseklik; açma oku, ikon, ad, sağda iğne).
@@ -91,11 +118,13 @@ impl App {
         if toggled || r.double_clicked() {
             if open {
                 self.tree_open.remove(path);
-            } else if folder_lock::has_marker(path) {
-                if !r.clicked() {
-                    actions.push(Action::Navigate(path.to_path_buf()));
-                }
             } else {
+                // Kilitli klasörün listesi de boş saklanır; şifre kalkmış olabilir, yeniden okunsun
+                if self.subdirs.get(path).is_some_and(|v| v.is_empty()) {
+                    self.subdirs.remove(path);
+                }
+                // Satıra tıklandıysa gezinme zaten isteniyor
+                self.tree_expanded = (!r.clicked() && !self.subdirs.contains_key(path)).then(|| path.to_path_buf());
                 self.tree_open.insert(path.to_path_buf());
             }
         }
@@ -247,5 +276,26 @@ impl App {
             }
             ui.add_space(8.0);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_folder_lists_no_subdirs() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-subdirs-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("gizli/alt")).unwrap();
+        let read = read_subdirs(root.join("gizli"), true);
+        assert_eq!((read.locked, read.dirs), (false, vec![root.join("gizli/alt")]));
+        folder_lock::create(&root.join("gizli"), "parola").unwrap();
+        for dir in ["gizli", "gizli/alt"] {
+            let read = read_subdirs(root.join(dir), true);
+            assert!(read.locked && read.dirs.is_empty(), "{dir}");
+        }
+        let missing = read_subdirs(root.join("yok"), true);
+        assert!(!missing.locked && missing.dirs.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

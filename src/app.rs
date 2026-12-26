@@ -50,6 +50,7 @@ use glyphs::*;
 use keys::*;
 use menus::*;
 use overlays::*;
+use sidebar::*;
 use tab_strip::*;
 use theme::*;
 use widgets::*;
@@ -261,6 +262,8 @@ pub struct App {
     known: Vec<(&'static str, &'static str, PathBuf)>,
     /// Gezinti bölmesinde açık düğümler
     tree_open: std::collections::HashSet<PathBuf>,
+    /// Okuyla az önce açılan düğüm; kilitli çıkarsa kapanır ve şifresi sorulur
+    tree_expanded: Option<PathBuf>,
     drives: Arc<Mutex<Vec<DriveInfo>>>,
     drives_refreshed: Instant,
     clipboard: Option<(Vec<PathBuf>, bool)>,
@@ -302,8 +305,8 @@ pub struct App {
     /// tutulur ki her karede kopyalanmasın.
     subdirs: HashMap<PathBuf, Arc<[PathBuf]>>,
     subdirs_pending: std::collections::HashSet<PathBuf>,
-    subdirs_tx: std::sync::mpsc::Sender<(PathBuf, bool, Vec<PathBuf>)>,
-    subdirs_rx: std::sync::mpsc::Receiver<(PathBuf, bool, Vec<PathBuf>)>,
+    subdirs_tx: std::sync::mpsc::Sender<Subdirs>,
+    subdirs_rx: std::sync::mpsc::Receiver<Subdirs>,
     grid_cols: usize,
     inject_release: Option<Pos2>,
     accent: Color32,
@@ -434,6 +437,7 @@ impl App {
             window_state: cc.storage.and_then(|s| s.get_string(WINDOW_KEY)),
             known: known_folders(),
             tree_open: Default::default(),
+            tree_expanded: None,
             drives: Arc::new(Mutex::new(vec![])),
             drives_refreshed: Instant::now(),
             clipboard: None,

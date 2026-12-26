@@ -32,7 +32,7 @@ impl App {
                             }
                             self.renaming = None;
                             self.preview = Preview { path: None, data: Arc::new(Mutex::new(None)) };
-                            self.subdirs.clear();
+                            self.reset_subdirs();
                             if matches!(prompt.mode, FolderPasswordMode::Set) {
                                 self.recent.retain(|path| folder_lock::required(path).is_ok_and(|locks| locks.is_empty()));
                             }
