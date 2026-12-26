@@ -174,8 +174,21 @@ pub(super) fn short(s: &str, max: usize) -> String {
     }
 }
 
+/// Farenin altındaki bırakma hedefini sürükleme etiketi için saklar. Üst üste hedeflerde
+/// bırakılanı ilk sorulan alır, burada da ilk yazılan kalır.
+pub(super) fn note_drop_target(resp: &egui::Response, target: &Path) {
+    if resp.dnd_hover_payload::<DragPaths>().is_some() {
+        resp.ctx.data_mut(|d| {
+            d.get_temp_mut_or_insert_with(egui::Id::new(DROP_TARGET), || target.to_path_buf());
+        });
+    }
+}
+
+pub(super) const DROP_TARGET: &str = "drop_target";
+
 /// Bir yanıtı sürükle-bırak hedefi yapar: üzerine gelince vurgular, bırakınca eylem üretir.
 pub(super) fn drop_target(ui: &egui::Ui, resp: &egui::Response, target: &Path, accent: Color32, actions: &mut Vec<Action>) {
+    note_drop_target(resp, target);
     if let Some(p) = resp.dnd_hover_payload::<DragPaths>() {
         if !p.0.iter().any(|s| s == target || target.starts_with(s)) {
             ui.painter().rect_stroke(resp.rect.expand(1.0), 4.0, Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
@@ -209,6 +222,7 @@ pub(super) fn type_name_cached(map: &mut HashMap<String, String>, e: &Entry) -> 
 }
 
 pub(super) fn drop_target_p(painter: &egui::Painter, resp: &egui::Response, target: &Path, accent: Color32, actions: &mut Vec<Action>) -> bool {
+    note_drop_target(resp, target);
     let mut hovering = false;
     if let Some(p) = resp.dnd_hover_payload::<DragPaths>() {
         if !p.0.iter().any(|s| s == target || target.starts_with(s)) {

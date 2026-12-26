@@ -98,6 +98,7 @@ impl App {
 
         // Boş alana bırakma: bu klasöre
         if !in_search {
+            note_drop_target(&bg, &current);
             if let Some(p) = bg.dnd_release_payload::<DragPaths>() {
                 let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
                 actions.push(Action::DropPaths { paths: p.0.clone(), target: current.clone(), ctrl, shift });

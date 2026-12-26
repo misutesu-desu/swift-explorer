@@ -271,6 +271,8 @@ pub struct App {
     type_time: Instant,
     toasts: Vec<Toast>,
     taskbar: TaskbarJobs,
+    /// Sürüklenen ilk öğe, hedef ve aynı sürücüde olup olmadıkları; yanıt gelene dek `None`
+    drag_volume: Arc<Mutex<(PathBuf, PathBuf, Option<bool>)>>,
     preview: Preview,
     paste_prev: bool,
     last_title: String,
@@ -439,6 +441,7 @@ impl App {
             type_time: Instant::now(),
             toasts: vec![],
             taskbar: TaskbarJobs::default(),
+            drag_volume: Default::default(),
             preview: Preview { path: None, data: Arc::new(Mutex::new(None)) },
             paste_prev: false,
             last_title: String::new(),

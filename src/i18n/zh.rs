@@ -195,6 +195,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Ayrıntılar (Ctrl+Shift+6)", "详细信息 (Ctrl+Shift+6)"),
     ("İptal", "取消"),
     ("Taşı", "移动"),
+    ("Kopyala", "复制"),
     ("Taşı / kopyala (Ctrl: kopyala, Shift: taşı)", "移动 / 复制（Ctrl：复制，Shift：移动）"),
     ("\"{}\" klasörüne kopyalamak için bırakın", "放下以复制到“{}”"),
     ("Kalıcı olarak silinsin mi?", "要永久删除吗？"),

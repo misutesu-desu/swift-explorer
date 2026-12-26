@@ -354,6 +354,7 @@ static TABLE: &[(&str, &str)] = &[
     ("Ayrıntılar (Ctrl+Shift+6)", "Details (Ctrl+Shift+6)"),
     ("İptal", "Cancel"),
     ("Taşı", "Move"),
+    ("Kopyala", "Copy"),
     ("Taşı / kopyala (Ctrl: kopyala, Shift: taşı)", "Move / copy (Ctrl: copy, Shift: move)"),
     ("\"{}\" klasörüne kopyalamak için bırakın", "Drop to copy to \"{}\""),
     ("Kalıcı olarak silinsin mi?", "Delete permanently?"),

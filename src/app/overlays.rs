@@ -37,6 +37,19 @@ impl Toast {
     }
 }
 
+/// Bırakılınca ne olacağı, `Action::DropPaths` ile aynı kural: taşımaysa true, hiçbir şey olmayacaksa ya da
+/// sürücüler henüz bilinmiyorsa `None`
+fn drop_moves(paths: &[PathBuf], target: &Path, ctrl: bool, shift: bool, same_volume: impl FnOnce(&Path) -> Option<bool>) -> Option<bool> {
+    let first = paths.iter().find(|p| p.parent() != Some(target) && !target.starts_with(p))?;
+    if target.as_os_str().is_empty() {
+        None
+    } else if ctrl || shift {
+        Some(!ctrl)
+    } else {
+        same_volume(first)
+    }
+}
+
 /// Görev çubuğunda tek çubukla gösterilen işler. Biten iş listede kalır ki öteki sürerken yüzde
 /// geri düşmesin; hepsi bitince liste boşalır.
 #[derive(Default)]
@@ -181,17 +194,45 @@ impl App {
         }
     }
 
+    /// Linux'ta sürücüyü öğrenmek diske bakar; yanıt arka planda bulunup sonraki karelere kalır
+    fn drag_same_volume(&self, src: &Path, target: &Path) -> Option<bool> {
+        if cfg!(windows) {
+            return Some(same_volume(src, target));
+        }
+        let mut known = self.drag_volume.lock().unwrap();
+        if known.0 != src || known.1 != target {
+            *known = (src.to_path_buf(), target.to_path_buf(), None);
+            let (store, ctx) = (self.drag_volume.clone(), self.ctx.clone());
+            let (src, target) = (src.to_path_buf(), target.to_path_buf());
+            std::thread::spawn(move || {
+                let same = same_volume(&src, &target);
+                let mut known = store.lock().unwrap();
+                if known.0 == src && known.1 == target {
+                    known.2 = Some(same);
+                    ctx.request_repaint();
+                }
+            });
+        }
+        known.2
+    }
+
     pub(super) fn drag_overlay(&mut self, ctx: &egui::Context) {
+        let target = ctx.data_mut(|d| d.remove_temp::<PathBuf>(egui::Id::new(DROP_TARGET)));
         // Uygulama içi sürükleme etiketi
         if let Some(p) = DragAndDrop::payload::<DragPaths>(ctx) {
             if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
                 let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
-                let hint = if ctrl { "Kopyala" } else if shift { crate::i18n::t("Taşı") } else { crate::i18n::t("Taşı / kopyala (Ctrl: kopyala, Shift: taşı)") };
+                let hint = match target {
+                    Some(target) => drop_moves(&p.0, &target, ctrl, shift, |src| self.drag_same_volume(src, &target)).map(|cut| if cut { "Taşı" } else { "Kopyala" }),
+                    None => Some("Taşı / kopyala (Ctrl: kopyala, Shift: taşı)"),
+                };
                 egui::Area::new(egui::Id::new("drag_label")).fixed_pos(pos + egui::vec2(18.0, 18.0)).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         let name = if p.0.len() == 1 { p.0[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { crate::i18n::tf("{} öğe", &[&p.0.len()]) };
                         ui.label(RichText::new(name).strong());
-                        ui.label(RichText::new(hint).small().weak());
+                        if let Some(hint) = hint {
+                            ui.label(RichText::new(crate::i18n::t(hint)).small().weak());
+                        }
                     });
                 });
             }
@@ -243,6 +284,25 @@ mod tests {
         b.finish();
         assert_eq!(bar.update(&[]), Some(None));
         assert_eq!(bar.update(&[job()]), Some(Some((0, false))));
+    }
+
+    #[test]
+    fn drag_label_tells_what_a_drop_does() {
+        let root = std::env::temp_dir();
+        let (dir, other) = (root.join("dir"), root.join("other"));
+        let paths = [dir.join("a"), dir.join("sub")];
+        let same = |_: &Path| Some(true);
+        let differs = |_: &Path| Some(false);
+        assert_eq!(drop_moves(&paths, &other, false, false, same), Some(true));
+        assert_eq!(drop_moves(&paths, &other, false, false, differs), Some(false));
+        assert_eq!(drop_moves(&paths, &other, true, false, same), Some(false));
+        assert_eq!(drop_moves(&paths, &other, false, true, differs), Some(true));
+        assert_eq!(drop_moves(&paths, &other, false, false, |_| None), None);
+        // Zaten orada, kendi üstüne ve kendi içine
+        assert_eq!(drop_moves(&paths, &dir, false, false, same), None);
+        assert_eq!(drop_moves(&paths[1..], &paths[1], true, false, same), None);
+        assert_eq!(drop_moves(&paths[1..], &paths[1].join("in"), false, true, same), None);
+        assert_eq!(drop_moves(&paths, Path::new(""), true, false, same), None);
     }
 
     #[test]

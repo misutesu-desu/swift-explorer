@@ -195,6 +195,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Ayrıntılar (Ctrl+Shift+6)", "Détails (Ctrl+Shift+6)"),
     ("İptal", "Annuler"),
     ("Taşı", "Déplacer"),
+    ("Kopyala", "Copier"),
     ("Taşı / kopyala (Ctrl: kopyala, Shift: taşı)", "Déplacer / copier (Ctrl : copier, Shift : déplacer)"),
     ("\"{}\" klasörüne kopyalamak için bırakın", "Déposer pour copier dans \"{}\""),
     ("Kalıcı olarak silinsin mi?", "Supprimer définitivement ?"),
