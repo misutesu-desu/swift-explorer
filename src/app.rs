@@ -478,7 +478,7 @@ pub struct App {
     type_time: Instant,
     toasts: Vec<(String, Instant, bool)>,
     preview: Preview,
-    ctrl_v_prev: bool,
+    paste_prev: bool,
     last_title: String,
     images: ImageCache,
     type_names: HashMap<String, String>,
@@ -1327,7 +1327,7 @@ impl App {
             type_time: Instant::now(),
             toasts: vec![],
             preview: Preview { path: None, data: Arc::new(Mutex::new(None)) },
-            ctrl_v_prev: false,
+            paste_prev: false,
             last_title: String::new(),
             images: ImageCache::new(&ctx),
             type_names: HashMap::new(),
@@ -1717,12 +1717,12 @@ impl App {
         let focused = ctx.input(|i| i.focused);
         let home = !self.tabs[self.active].lists_files();
 
-        // Ctrl+V: panoda metin yoksa egui olay üretmez, doğrudan klavyeyi soruyoruz.
-        let v = focused && win::ctrl_v_down();
-        if v && !self.ctrl_v_prev && !typing && matches!(self.dialog, Dialog::None) {
+        // Ctrl+V ve Shift+Insert: panoda metin yoksa egui olay üretmez, doğrudan klavyeyi soruyoruz.
+        let v = focused && win::paste_down();
+        if v && !self.paste_prev && !typing && matches!(self.dialog, Dialog::None) {
             actions.push(Action::Paste);
         }
-        self.ctrl_v_prev = v;
+        self.paste_prev = v;
         // Linux: Ctrl+V pano metniyle birlikte yapıştırma olayı olarak gelir
         #[cfg(not(windows))]
         if !typing && matches!(self.dialog, Dialog::None) {

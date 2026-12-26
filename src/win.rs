@@ -190,13 +190,11 @@ pub fn run_terminal(name: &str, args: &str, dir: &Path) -> bool {
     cmd.spawn().is_ok()
 }
 
-/// egui, panoda metin yoksa Ctrl+V için hiç olay üretmiyor; bu yüzden tuşu doğrudan soruyoruz.
-pub fn ctrl_v_down() -> bool {
-    unsafe {
-        let ctrl = GetAsyncKeyState(0x11) as u16 & 0x8000 != 0;
-        let v = GetAsyncKeyState(0x56) as u16 & 0x8000 != 0;
-        ctrl && v
-    }
+/// egui, panoda metin yoksa Ctrl+V için hiç olay üretmiyor; Shift+Insert de aynı; bu yüzden tuşları doğrudan soruyoruz.
+pub fn paste_down() -> bool {
+    let down = |vk: i32| unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 };
+    let (shift, ctrl, insert, v) = (0x10, 0x11, 0x2D, 0x56);
+    down(ctrl) && down(v) || down(shift) && down(insert)
 }
 
 // ---------- Pano (CF_HDROP) — Explorer ile karşılıklı kopyala/yapıştır ----------

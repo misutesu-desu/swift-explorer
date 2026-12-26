@@ -205,7 +205,7 @@ pub fn run_terminal(name: &str, args: &str, dir: &Path) -> bool {
 }
 
 /// Windows'ta tuş doğrudan sorulur; burada Ctrl+V egui'nin yapıştırma olayından gelir.
-pub fn ctrl_v_down() -> bool {
+pub fn paste_down() -> bool {
     false
 }
 
