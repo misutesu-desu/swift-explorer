@@ -180,8 +180,7 @@ impl App {
                 self.git_branch = (PathBuf::new(), None);
                 let t = self.tab();
                 if t.search.is_none() {
-                    t.refresh_free_space(&ctx);
-                    t.load(false, &ctx);
+                    t.refresh(&ctx);
                 }
                 self.refresh_drives();
             }

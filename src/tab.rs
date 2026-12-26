@@ -68,6 +68,12 @@ struct Leaving {
     until: Instant,
 }
 
+/// Klasördeki değişiklikleri bildiren izleyici, bırakılınca durur
+struct Watch {
+    _watcher: notify::RecommendedWatcher,
+    changed: Receiver<()>,
+}
+
 pub struct Tab {
     pub path: PathBuf,
     pub entries: Vec<Entry>,
@@ -102,8 +108,9 @@ pub struct Tab {
     pub select_after_load: Option<PathBuf>,
     /// Yükleme bitince yerinde yeniden adlandırmaya geçilecek öğe (yeni klasör vb.)
     pub rename_after_load: Option<PathBuf>,
-    watcher: Option<notify::RecommendedWatcher>,
-    watch_rx: Option<Receiver<()>>,
+    watch: Option<Watch>,
+    /// İzleyici arka planda kurulur, ağ klasörünü açmak saniyeler sürebilir
+    watch_rx: Option<Receiver<Watch>>,
     refresh_at: Option<Instant>,
     pub search: Option<Search>,
     pub free_space: Option<(u64, u64)>,
@@ -176,7 +183,7 @@ impl Tab {
             error: None,
             select_after_load: None,
             rename_after_load: None,
-            watcher: None,
+            watch: None,
             watch_rx: None,
             refresh_at: None,
             search: None,
@@ -342,7 +349,7 @@ impl Tab {
             self.clear_list();
             self.loader = None;
             self.restore = None;
-            self.watcher = None;
+            self.watch = None;
             self.watch_rx = None;
             self.free_space = None;
             self.load_time = None;
@@ -355,7 +362,7 @@ impl Tab {
         self.free_space = None;
         self.refresh_free_space(ctx);
         self.load(true, ctx);
-        self.watch(ctx);
+        self.start_watch(ctx);
     }
 
     /// Önceki klasörün listesini bırakır, görünümü yeni klasöre hazırlar
@@ -433,24 +440,38 @@ impl Tab {
         self.loader = Some(fsutil::spawn_load(self.path.clone(), ctx.clone()));
     }
 
-    fn watch(&mut self, ctx: &egui::Context) {
-        self.watcher = None;
-        self.watch_rx = None;
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        let w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(ev) = res {
-                if !matches!(ev.kind, notify::EventKind::Access(_)) {
-                    let _ = tx.send(());
-                    ctx.request_repaint();
+    fn start_watch(&mut self, ctx: &egui::Context) {
+        self.watch = None;
+        let (watch_tx, watch_rx) = channel();
+        self.watch_rx = Some(watch_rx);
+        let (path, ctx) = (self.path.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let (tx, changed) = channel();
+            let w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if let Ok(ev) = res {
+                    if !matches!(ev.kind, notify::EventKind::Access(_)) {
+                        let _ = tx.send(());
+                        ctx.request_repaint();
+                    }
+                }
+            });
+            if let Ok(mut w) = w {
+                if w.watch(&path, RecursiveMode::NonRecursive).is_ok() {
+                    let _ = watch_tx.send(Watch { _watcher: w, changed });
                 }
             }
         });
-        if let Ok(mut w) = w {
-            if w.watch(&self.path, RecursiveMode::NonRecursive).is_ok() {
-                self.watcher = Some(w);
-                self.watch_rx = Some(rx);
-            }
+    }
+
+    /// Yenile: klasör erişilemezken kurulamayan izleyici de yeniden denenir
+    pub fn refresh(&mut self, ctx: &egui::Context) {
+        if self.is_home() || self.lazy {
+            return;
+        }
+        self.refresh_free_space(ctx);
+        self.load(false, ctx);
+        if self.watch.is_none() {
+            self.start_watch(ctx);
         }
     }
 
@@ -559,6 +580,7 @@ impl Tab {
                         }
                     }
                     Ok(LoadMsg::Done) => {
+                        self.error = None;
                         finished = true;
                         break;
                     }
@@ -599,9 +621,13 @@ impl Tab {
         }
 
         // Canlı izleme: olayları toparla, kısa gecikmeyle sessizce yenile
-        if let Some(rx) = &self.watch_rx {
+        if let Some(Ok(w)) = self.watch_rx.as_ref().map(|rx| rx.try_recv()) {
+            self.watch = Some(w);
+            self.watch_rx = None;
+        }
+        if let Some(w) = &self.watch {
             let mut got = false;
-            while rx.try_recv().is_ok() {
+            while w.changed.try_recv().is_ok() {
                 got = true;
             }
             if got && self.search.is_none() && self.refresh_at.is_none() {

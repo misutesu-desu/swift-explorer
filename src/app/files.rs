@@ -2,6 +2,8 @@
 
 use super::*;
 
+const ERROR: Color32 = Color32::from_rgb(209, 52, 56);
+
 /// Satır/kutu tıklama mantığı (Explorer ile aynı)
 pub(super) fn handle_item_click(t: &mut Tab, resp: &egui::Response, row: usize, idx: usize, selected: bool, e: &Entry, actions: &mut Vec<Action>) {
     let (ctrl, shift) = resp.ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
@@ -69,7 +71,10 @@ impl App {
             let t = &self.tabs[self.active];
             if let Some(err) = &t.error {
                 ui.add_space(8.0);
-                ui.colored_label(Color32::from_rgb(209, 52, 56), crate::i18n::tf("⚠  Bu klasöre erişilemiyor: {}", &[&err]));
+                ui.colored_label(ERROR, crate::i18n::tf("⚠  Bu klasöre erişilemiyor: {}", &[&err]));
+                if ui.add_enabled(!t.is_loading(), egui::Button::new(crate::i18n::t("Tekrar dene"))).clicked() {
+                    actions.push(Action::Refresh);
+                }
             }
             if t.view.is_empty() && !t.is_loading() && t.error.is_none() {
                 let msg = if t.search.as_ref().is_some_and(|s| !s.done) {
