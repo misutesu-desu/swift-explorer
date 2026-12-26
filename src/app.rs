@@ -296,6 +296,8 @@ pub struct App {
     focus: usize,
     /// Etkin klasör ve içinde bulunduğu git deposunun dalı
     git_branch: (PathBuf, Option<String>),
+    /// Dal arka planda okunur; klasör değişince kanal yenilenir, eski klasörün sonucu düşer
+    git_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// Alt klasör listeleri (gezinti ağacı, adres çubuğu). Arka planda okunur; paylaşımlı
     /// tutulur ki her karede kopyalanmasın.
     subdirs: HashMap<PathBuf, Arc<[PathBuf]>>,
@@ -454,6 +456,7 @@ impl App {
             hwnd: None,
             renaming: None,
             git_branch: (PathBuf::new(), None),
+            git_rx: None,
             split: None,
             focus: 0,
             shell_menu: shell::ShellMenu::new(&ctx),

@@ -2,6 +2,15 @@
 
 use super::*;
 
+fn spawn_git_branch(dir: PathBuf, ctx: egui::Context) -> std::sync::mpsc::Receiver<Option<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(fsutil::git_branch(&dir));
+        ctx.request_repaint();
+    });
+    rx
+}
+
 impl App {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let p = pal_of(ui);
@@ -13,9 +22,14 @@ impl App {
                 ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0_f32, p.text));
             };
             let t = &self.tabs[self.active];
-            if self.git_branch.0 != t.path {
-                let branch = if t.lists_files() && t.search.is_none() { fsutil::git_branch(&t.path) } else { None };
-                self.git_branch = (t.path.clone(), branch);
+            let repo = if t.lists_files() && t.search.is_none() && !t.is_lazy() { t.path.as_path() } else { Path::new("") };
+            if self.git_branch.0 != repo {
+                self.git_branch = (repo.to_path_buf(), None);
+                self.git_rx = (!repo.as_os_str().is_empty()).then(|| spawn_git_branch(repo.to_path_buf(), self.ctx.clone()));
+            }
+            if let Some(Ok(branch)) = self.git_rx.as_ref().map(|rx| rx.try_recv()) {
+                self.git_branch.1 = branch;
+                self.git_rx = None;
             }
             let count = if t.lists_files() { t.view.len() } else if t.is_pc() { self.drives.lock().unwrap().len() } else { 0 };
             if t.lists_files() || t.is_pc() {

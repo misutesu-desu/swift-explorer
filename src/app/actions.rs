@@ -177,7 +177,7 @@ impl App {
             }
             Action::Refresh => {
                 self.subdirs.clear();
-                self.git_branch.0 = PathBuf::new();
+                self.git_branch = (PathBuf::new(), None);
                 let t = self.tab();
                 if t.search.is_none() {
                     t.refresh_free_space(&ctx);
