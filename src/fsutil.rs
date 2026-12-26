@@ -756,7 +756,6 @@ struct CopyTask {
 
 /// Aktarılması istenen her öğe
 struct Source {
-    path: PathBuf,
     /// Hedefte önceden olmayan en üst öğeler, geri alma yalnızca bunlara dokunur
     created: Vec<(PathBuf, PathBuf)>,
     /// Gezilen kaynak klasörler, üstteki önce
@@ -764,8 +763,6 @@ struct Source {
     new_dirs: Vec<PathBuf>,
     /// Hedefte karşılığı olduğu için kopyalanmayan ama taşımada silinebilecek dosyalar
     dropped: Vec<PathBuf>,
-    /// Kullanıcı bazı dosyaların kaynakta kalmasını istedi
-    skipped: bool,
     /// Bir şey kopyalanamadı: taşımada kaynağa dokunulmaz
     incomplete: bool,
     /// Kendisi aktarılamadı ya da iş iptal edildi
@@ -840,7 +837,7 @@ impl Planner<'_> {
         let is_dir = attributes(src, &md) & ATTR_DIR != 0;
         match self.resolve(src, is_dir, dst, inherit, fresh) {
             Place::At { dst, new, inherit } => self.place(src, &md, dst, new, inherit, new && !fresh, at, source, false)?,
-            Place::Skip => at.skipped = true,
+            Place::Skip => {}
             Place::Itself => at.incomplete = true,
             Place::Marker => at.dropped.push(src.to_path_buf()),
         }
@@ -1091,12 +1088,10 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
             continue;
         }
         let mut at = Source {
-            path: s.clone(),
             created: Vec::new(),
             dirs: Vec::new(),
             new_dirs: Vec::new(),
             dropped: Vec::new(),
-            skipped: false,
             incomplete: false,
             failed: false,
         };
@@ -1119,7 +1114,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
     let results = copy_files(&tasks, j, || dests.iter().chain(same_dirs.keys().map(|(from, _)| from)).all(|p| crate::win::no_seek_penalty(p)));
 
     let mut written = Vec::new();
-    // Taşımada yalnızca bir kısmı kalacak kaynakların silinecek dosyaları
+    // Taşımada kaynaktan silinecek dosyalar
     let mut copied: Vec<Vec<PathBuf>> = sources.iter().map(|_| Vec::new()).collect();
     for (t, r) in tasks.into_iter().zip(results) {
         let at = &mut sources[t.source];
@@ -1128,7 +1123,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
                 if t.record {
                     at.created.push((t.src.clone(), t.dst.clone()));
                 }
-                if cut && at.skipped {
+                if cut {
                     copied[t.source].push(t.src);
                 }
                 written.push(t.dst);
@@ -1166,20 +1161,16 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
             if !synced || at.incomplete {
                 continue;
             }
-            if at.skipped {
-                for f in files.into_iter().chain(at.dropped) {
-                    if let Err(e) = fs::remove_file(&f) {
-                        j.path_err(&f, Retry::RemoveSource, format!("{}: {e}", f.display()), &mut checks);
-                    }
+            // Klasör topluca silinmez: atlanan ya da iş sürerken eklenen dosyalar kaynakta kalır
+            for f in files.into_iter().chain(at.dropped) {
+                if let Err(e) = fs::remove_file(&f) {
+                    j.path_err(&f, Retry::RemoveSource, format!("{}: {e}", f.display()), &mut checks);
                 }
-                // İçinde atlanan dosya kalan klasör boş olmadığı için silinmez
-                for d in at.dirs.iter().rev() {
-                    let _ = fs::remove_dir(d);
-                }
-            } else {
-                let r = if at.path.is_dir() { fs::remove_dir_all(&at.path) } else { fs::remove_file(&at.path) };
-                if let Err(e) = r {
-                    j.path_err(&at.path, Retry::RemoveSource, format!("{}: {e}", at.path.display()), &mut checks);
+            }
+            for d in at.dirs.iter().rev() {
+                let Err(e) = fs::remove_dir(d) else { continue };
+                if fs::read_dir(d).is_ok_and(|mut left| left.next().is_none()) {
+                    j.path_err(d, Retry::RemoveSource, format!("{}: {e}", d.display()), &mut checks);
                 }
             }
         }
@@ -1757,6 +1748,31 @@ mod tests {
             println!("{to}: {:?}", t.elapsed());
             job.finish();
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_added_while_moving_stays_in_the_source() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-move-add-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, dest) = (root.join("from/project"), root.join("to"));
+        fs::create_dir_all(&src).unwrap();
+        // Klasör hedefte de var: yeniden adlandırılamaz, kopyalanıp silinir
+        fs::create_dir_all(dest.join("project")).unwrap();
+        for i in 0..4 {
+            fs::File::create(src.join(format!("{i}.bin"))).unwrap().set_len(BIG_FILE).unwrap();
+        }
+        let job = spawn_transfer(vec![src.clone()], dest.clone(), true, Conflict::Replace, egui::Context::default());
+        while job.done.load(Relaxed) == 0 {
+            thread::yield_now();
+        }
+        fs::write(src.join("late.txt"), b"late").unwrap();
+        while !job.finished.load(Relaxed) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(fs::read(src.join("late.txt")).unwrap(), b"late");
+        assert!(!src.join("0.bin").exists());
+        assert!(dest.join("project/3.bin").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
