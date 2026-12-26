@@ -57,6 +57,12 @@ fn move_tab<T>(tabs: &mut Vec<T>, active: &mut usize, split: &mut Option<[usize;
     }
 }
 
+/// Sürüklenen sekmenin sırası; sürüklerken kapatıldıysa None
+fn dragged_tab(id: Option<u64>, mut tabs: impl Iterator<Item = u64>) -> Option<usize> {
+    let id = id?;
+    tabs.position(|t| t == id)
+}
+
 /// Yeniden açılabilecek kapalı sekme sayısı
 const CLOSED_TABS: usize = 20;
 
@@ -98,13 +104,13 @@ impl App {
             ui.set_min_height(TITLE_H);
             ui.spacing_mut().item_spacing.x = 0.0;
             let pointer = ui.input(|i| if i.pointer.primary_down() { i.pointer.latest_pos() } else { None });
-            match (self.tab_drag, pointer) {
+            let dragged = dragged_tab(self.tab_drag, self.tabs.iter().map(|t| t.id));
+            match (dragged, pointer) {
                 // Bekleyen eylemler sekmeyi sırasıyla tanır; sıra onlar uygulandıktan sonra değişsin
-                (Some(from), Some(pos)) if from < n && actions.is_empty() && matches!(self.dialog, Dialog::None) => {
+                (Some(from), Some(pos)) if actions.is_empty() && matches!(self.dialog, Dialog::None) => {
                     let to = (((pos.x - ui.cursor().left()) / tab_w).max(0.0) as usize).min(n - 1);
                     if to != from {
                         move_tab(&mut self.tabs, &mut self.active, &mut self.split, from, to);
-                        self.tab_drag = Some(to);
                     }
                 }
                 (_, None) => self.tab_drag = None,
@@ -122,7 +128,7 @@ impl App {
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(tab_w, tab_h), sense);
                 if resp.drag_started_by(egui::PointerButton::Primary) {
                     self.active = i;
-                    self.tab_drag = Some(i);
+                    self.tab_drag = Some(self.tabs[i].id);
                 }
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, &title));
                 ui.ctx().accesskit_node_builder(resp.id, |node| {
@@ -237,6 +243,17 @@ mod tests {
         assert_eq!(closed.len(), CLOSED_TABS);
         assert_eq!(closed[0], (PathBuf::from("5"), 5));
         assert_eq!(closed.pop().unwrap().1, CLOSED_TABS + 4);
+    }
+
+    #[test]
+    fn closing_the_dragged_tab_does_not_grab_its_neighbour() {
+        let mut tabs = vec![10, 11, 12];
+        let at = |tabs: &[u64]| dragged_tab(Some(11), tabs.iter().copied());
+        assert_eq!(at(&tabs), Some(1));
+        insert_tab(&mut tabs, &mut None, 0, 13);
+        assert_eq!(at(&tabs), Some(2));
+        tabs.remove(2);
+        assert_eq!(at(&tabs), None);
     }
 
     #[test]

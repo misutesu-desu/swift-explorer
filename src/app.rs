@@ -217,8 +217,8 @@ struct Renaming {
 pub struct App {
     tabs: Vec<Tab>,
     active: usize,
-    /// Sürüklenen sekmenin şu anki sırası
-    tab_drag: Option<usize>,
+    /// Sürüklenen sekmenin kimliği; sırası sürüklerken değişebilir
+    tab_drag: Option<u64>,
     /// Kapatılan sekmelerin yolu ve sırası, sonuncusu en sonda. Kilitli klasörün de yalnız yolu tutulur.
     closed_tabs: Vec<(PathBuf, usize)>,
     /// Kaydı olmayan klasörlerin sıralaması ve görünümü
