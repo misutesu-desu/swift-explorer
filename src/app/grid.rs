@@ -27,7 +27,8 @@ pub(super) fn tiles_in(lines: &[(f32, f32, GLine)], tile: Vec2, gap: f32, r: Rec
 }
 
 impl App {
-    pub(super) fn grid_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> Shown {
+    /// `part`: öbür görünümden gelinen kaydırma oranı
+    pub(super) fn grid_view(&mut self, ui: &mut egui::Ui, part: Option<f32>, actions: &mut Vec<Action>) -> Shown {
         let size = VIEW_LEVELS[self.shown_look().view].0 as f32;
         // Explorer ölçüleri: 96 px simgede öğe aralığı ~122 px, ad en fazla 3 satır
         let tile_w = (size + 22.0).max(80.0);
@@ -76,6 +77,9 @@ impl App {
         let mut area = egui::ScrollArea::vertical().auto_shrink(false).drag_to_scroll(false);
         let view_h = ui.available_height();
         let mut off = t.scroll;
+        if let Some(part) = part {
+            t.restore_scroll.get_or_insert(part * (total_h - view_h).max(0.0));
+        }
         if let Some(y) = t.take_restore_scroll(total_h, view_h) {
             off = y;
             area = area.vertical_scroll_offset(off);

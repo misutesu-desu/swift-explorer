@@ -37,6 +37,36 @@ impl Shown {
     }
 }
 
+/// Bir sekmenin listesinin en son çizildiği kaydırma alanı
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Place {
+    area: egui::Id,
+    grid: bool,
+    /// Kaydırma konumu, en alt 1
+    part: f32,
+}
+
+/// Çizimden önce kaydırma konumunun nereden geri geleceği
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Rejoin {
+    /// Alan zaten bu sekmenin konumunda
+    Stay,
+    Offset,
+    /// Ayrıntılar ile simgelerin yükseklikleri farklı, piksel yerine oran taşınır
+    Part(f32),
+}
+
+/// Kaydırma alanını sekmeler paylaşıyor, bir sekme de bölme ve görünüm değiştikçe alan değiştiriyor.
+/// `area` alanını `tab` sekmesine verir.
+fn rejoin(data: &mut egui::util::IdTypeMap, area: egui::Id, grid: bool, tab: u64) -> Rejoin {
+    let owner = data.get_temp_mut_or(area.with("list_tab"), None).replace(tab);
+    match data.get_temp::<Place>(egui::Id::new(("list_place", tab))) {
+        Some(p) if p.grid != grid => Rejoin::Part(p.part),
+        Some(p) if p.area == area && owner == Some(tab) => Rejoin::Stay,
+        _ => Rejoin::Offset,
+    }
+}
+
 /// Seçim dikdörtgeni
 pub(super) struct Marquee {
     tab: usize,
@@ -157,14 +187,20 @@ impl App {
         if in_search {
             self.extension_filter(ui);
         }
-        // Kaydırma alanını sekmeler paylaşıyor; başka sekmeye geçilince onun konumu geri gelir
-        let shown = Some(self.tabs[self.active].id);
-        let last = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(ui.id().with("list_tab"), None), shown));
-        if last != shown {
-            let t = self.tab();
-            t.restore_scroll.get_or_insert(t.scroll);
-        }
-        let shown = if self.shown_look().view == 0 { self.details_view(ui, actions) } else { self.grid_view(ui, actions) };
+        let (tab, grid) = (self.tabs[self.active].id, self.shown_look().view > 0);
+        let area = ui.id().with(("list_area", grid));
+        let part = match ui.data_mut(|d| rejoin(d, area, grid, tab)) {
+            Rejoin::Stay => None,
+            Rejoin::Offset => {
+                let t = self.tab();
+                t.restore_scroll.get_or_insert(t.scroll);
+                None
+            }
+            Rejoin::Part(part) => Some(part),
+        };
+        let shown = if grid { self.grid_view(ui, part, actions) } else { self.details_view(ui, part, actions) };
+        let part = if shown.max_scroll > 0.0 { shown.scroll / shown.max_scroll } else { 0.0 };
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(("list_place", tab)), Place { area, grid, part }));
 
         // Boş alana bırakma: bu klasöre
         if !in_search {
@@ -354,6 +390,29 @@ mod tests {
         assert_eq!(v(-5000.0), -v(5000.0));
         // Çok kısa listede iki kenar birbirine karışmaz
         assert_eq!(edge_speed(110.0, egui::Rangef::new(100.0, 120.0), 36.0), 0.0);
+    }
+
+    #[test]
+    fn a_tab_keeps_its_position_across_panes_and_views() {
+        let mut data = egui::util::IdTypeMap::default();
+        let [whole, pane, icons] = ["whole", "pane", "icons"].map(egui::Id::new);
+        let mut draw = |area, grid, tab, part| {
+            let r = rejoin(&mut data, area, grid, tab);
+            data.insert_temp(egui::Id::new(("list_place", tab)), Place { area, grid, part });
+            r
+        };
+        assert_eq!(draw(whole, false, 1, 0.0), Rejoin::Offset);
+        assert_eq!(draw(whole, false, 1, 0.0), Rejoin::Stay);
+        // Bölünüp bölmede kaydırılır, sonra bölme kapanır
+        assert_eq!(draw(pane, false, 1, 0.5), Rejoin::Offset);
+        assert_eq!(draw(whole, false, 1, 0.5), Rejoin::Offset);
+        assert_eq!(draw(whole, false, 1, 0.5), Rejoin::Stay);
+        // Görünüm değişince oran taşınır
+        assert_eq!(draw(icons, true, 1, 0.0), Rejoin::Part(0.5));
+        assert_eq!(draw(whole, false, 1, 0.0), Rejoin::Part(0.0));
+        // Aynı alanda başka sekme
+        assert_eq!(draw(whole, false, 2, 0.9), Rejoin::Offset);
+        assert_eq!(draw(whole, false, 1, 0.0), Rejoin::Offset);
     }
 
     #[test]

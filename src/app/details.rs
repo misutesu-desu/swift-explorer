@@ -171,7 +171,7 @@ impl Lines {
 }
 
 impl App {
-    pub(super) fn details_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> Shown {
+    pub(super) fn details_view(&mut self, ui: &mut egui::Ui, part: Option<f32>, actions: &mut Vec<Action>) -> Shown {
         let Look { sort, asc, .. } = self.shown_look();
         let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, cut_paths, dir_sizes, shell_menu, shell_wanted, hidden_shell, col_widths, .. } = self;
         let (show_ext, accent) = (*show_ext, *accent);
@@ -213,6 +213,9 @@ impl App {
         let lines = Lines::new(t.view.len(), t.groups.iter().map(|g| (g.start, g.len)));
         // Satır yüksekliklerine tablonun satır aralığı eklenir
         let content_h = lines.len as f32 * (row_h + gap) + t.groups.len() as f32 * (HEAD_H - row_h) - gap;
+        if let Some(part) = part {
+            t.restore_scroll.get_or_insert(part * (content_h - view_h).max(0.0));
+        }
         if let Some(y) = t.take_restore_scroll(content_h, view_h) {
             table = table.vertical_scroll_offset(y);
         }
