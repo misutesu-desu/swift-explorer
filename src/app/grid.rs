@@ -21,7 +21,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let px = icon_px(&ctx, size);
 
-        let App { tabs, active, images, renaming, show_ext, accent, clipboard, cut_paths, item_rects, grid_scroll, type_names, .. } = self;
+        let App { tabs, active, images, renaming, show_ext, accent, clipboard, cut_paths, item_rects, type_names, .. } = self;
         let (show_ext, accent) = (*show_ext, *accent);
         let t = &mut tabs[*active];
         let in_search = t.search.is_some();
@@ -56,14 +56,19 @@ impl App {
         let _ = rows;
 
         let mut area = egui::ScrollArea::vertical().auto_shrink(false).drag_to_scroll(false);
+        let view_h = ui.available_height();
+        let mut off = t.scroll;
+        if let Some(y) = t.take_restore_scroll(total_h, view_h) {
+            off = y;
+            area = area.vertical_scroll_offset(off);
+        }
         if t.scroll_to_cursor {
             if let Some(r) = t.cursor_row() {
                 let top = glines.iter().find(|(_, _, l)| matches!(l, GLine::Row(a, b) if r >= *a && r < *b)).map(|(y, _, _)| *y).unwrap_or(0.0);
-                let (off, vh) = *grid_scroll;
                 if top < off {
                     area = area.vertical_scroll_offset(top);
-                } else if top + tile_h > off + vh && vh > 0.0 {
-                    area = area.vertical_scroll_offset(top + tile_h - vh + gap);
+                } else if top + tile_h > off + view_h {
+                    area = area.vertical_scroll_offset(top + tile_h - view_h + gap);
                 }
             }
             t.scroll_to_cursor = false;
@@ -191,7 +196,7 @@ impl App {
                 }
             }
         });
-        *grid_scroll = (out.state.offset.y, out.inner_rect.height());
+        t.scrolled(out.state.offset.y);
         if let Some(label) = toggle_group {
             if !t.collapsed_groups.remove(&label) {
                 t.collapsed_groups.insert(label);

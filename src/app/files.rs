@@ -97,6 +97,13 @@ impl App {
         if in_search {
             self.extension_filter(ui);
         }
+        // Kaydırma alanını sekmeler paylaşıyor; başka sekmeye geçilince onun konumu geri gelir
+        let shown = Some(self.tabs[self.active].id);
+        let last = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(ui.id().with("list_tab"), None), shown));
+        if last != shown {
+            let t = self.tab();
+            t.restore_scroll.get_or_insert(t.scroll);
+        }
         self.item_rects.clear();
         if self.view_level == 0 {
             self.details_view(ui, actions);

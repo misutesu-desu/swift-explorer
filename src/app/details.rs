@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Sütun başlıkları, öğe satırları ve grup başlıklarının yüksekliği
+const HEADER_H: f32 = 28.0;
+const ROW_H: f32 = 28.0;
+const HEAD_H: f32 = 34.0;
+
 /// Ayrıntılar görünümünde bir satır: grup başlığı ya da `view` içindeki öğe
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Line {
@@ -45,7 +50,7 @@ impl App {
         let focus_line = pal_of(ui).line;
         let _ = accent;
 
-        let row_h = 28.0;
+        let row_h = ROW_H;
         // Sütunlar pencereye göre hesaplanır: ad esner, diğerleri sabit; dar pencerede "Tür" gizlenir
         let avail = ui.available_width();
         let show_type = avail > 620.0;
@@ -53,6 +58,8 @@ impl App {
         let w_size = 86.0;
         let w_type = (avail * 0.17).clamp(110.0, 190.0);
         let w_loc = (avail * 0.22).clamp(120.0, 300.0);
+        let gap = ui.spacing().item_spacing.y;
+        let view_h = ui.available_height() - HEADER_H - gap;
         let mut table = TableBuilder::new(ui)
             .striped(false)
             .resizable(false)
@@ -71,6 +78,11 @@ impl App {
         table = table.column(Column::exact(w_size).clip(true));
         // Satırlar: grup başlıkları + öğeler (gruplama yoksa yalnızca öğeler)
         let lines = Lines::new(t.view.len(), t.groups.iter().map(|g| (g.start, g.len)));
+        // Satır yüksekliklerine tablonun satır aralığı eklenir
+        let content_h = lines.len as f32 * (row_h + gap) + t.groups.len() as f32 * (HEAD_H - row_h) - gap;
+        if let Some(y) = t.take_restore_scroll(content_h, view_h) {
+            table = table.vertical_scroll_offset(y);
+        }
         if t.scroll_to_cursor {
             if let Some(r) = t.cursor_row() {
                 table = table.scroll_to_row(lines.of_item(r), None);
@@ -80,8 +92,8 @@ impl App {
         let mut toggle_group: Option<String> = None;
 
         let arrow = |k: SortKey| if sort == k { if asc { "  ⏶" } else { "  ⏷" } } else { "" };
-        table
-            .header(28.0, |mut h| {
+        let out = table
+            .header(HEADER_H, |mut h| {
                 let mut head = |h: &mut egui_extras::TableRow, label: &str, key: Option<SortKey>, right: bool| {
                     h.col(|ui| {
                         let text = format!("{label}{}", key.map(arrow).unwrap_or(""));
@@ -204,12 +216,13 @@ impl App {
                     }
                 };
                 if grouped {
-                    body.heterogeneous_rows((0..lines.len).map(|l| if matches!(lines.at(l), Line::Head(_)) { 34.0 } else { row_h }), draw);
+                    body.heterogeneous_rows((0..lines.len).map(|l| if matches!(lines.at(l), Line::Head(_)) { HEAD_H } else { row_h }), draw);
                 } else {
                     body.rows(row_h, lines.len, draw);
                 }
             });
 
+        t.scrolled(out.state.offset.y);
         if let Some(label) = toggle_group {
             if !t.collapsed_groups.remove(&label) {
                 t.collapsed_groups.insert(label);

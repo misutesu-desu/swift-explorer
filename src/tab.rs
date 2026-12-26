@@ -545,6 +545,9 @@ impl Tab {
             built_at: None,
             built: None,
         });
+        // Klasörün kaydırma konumu sonuçlara taşınmasın
+        self.scroll = 0.0;
+        self.restore_scroll = Some(0.0);
         // Sonuçlar zaten eşleşiyor; liste filtresini temizle
         self.filter.clear();
     }
@@ -804,6 +807,32 @@ impl Tab {
             } else if self.loader.is_none() {
                 self.select_after_load = None;
             }
+        }
+    }
+
+    /// `restore_scroll` bu karede uygulanabiliyorsa verir. İçerik o konuma yetecek kadar
+    /// uzayana ya da yükleme bitene dek bekler.
+    pub fn take_restore_scroll(&mut self, content_h: f32, view_h: f32) -> Option<f32> {
+        // Ekrandaki hâlâ önceki klasörün listesiyse yerinden oynamasın
+        if self.is_leaving() {
+            return None;
+        }
+        let y = self.restore_scroll?;
+        if self.is_loading() && content_h - view_h < y {
+            return None;
+        }
+        self.restore_scroll = None;
+        Some(y.min((content_h - view_h).max(0.0)))
+    }
+
+    /// Görünüm çizilince kaydırma konumunu saklar
+    pub fn scrolled(&mut self, y: f32) {
+        if self.is_leaving() {
+            return;
+        }
+        self.scroll = y;
+        if y > 0.0 {
+            self.touch();
         }
     }
 
@@ -1092,6 +1121,21 @@ mod view_tests {
 
     fn names(t: &Tab) -> String {
         t.view.iter().map(|&i| t.entries[i].name.as_str()).collect()
+    }
+
+    #[test]
+    fn scroll_is_restored_once_the_list_is_long_enough() {
+        let mut t = tab(&["a"]);
+        let (_tx, rx) = channel();
+        t.loader = Some(rx);
+        t.restore_scroll = Some(500.0);
+        assert_eq!(t.take_restore_scroll(600.0, 300.0), None);
+        assert_eq!(t.take_restore_scroll(800.0, 300.0), Some(500.0));
+        assert_eq!(t.take_restore_scroll(800.0, 300.0), None);
+        // Klasör kısaldıysa yükleme bitince elden gelen uygulanır
+        t.restore_scroll = Some(500.0);
+        t.loader = None;
+        assert_eq!(t.take_restore_scroll(700.0, 300.0), Some(400.0));
     }
 
     #[test]

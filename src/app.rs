@@ -320,7 +320,6 @@ pub struct App {
     /// Seçim dikdörtgeninin başladığı sekme ve nokta
     marquee: Option<(usize, Pos2)>,
     item_rects: Vec<(usize, Rect)>,
-    grid_scroll: (f32, f32),
     silent_jobs: Vec<usize>,
     saved_config: String,
     last_autosave: Instant,
@@ -480,7 +479,6 @@ impl App {
             zoom_acc: 0.0,
             marquee: None,
             item_rects: vec![],
-            grid_scroll: (0.0, 0.0),
             silent_jobs: vec![],
             saved_config: String::new(),
             last_autosave: Instant::now(),
