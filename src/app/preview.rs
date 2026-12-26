@@ -66,7 +66,7 @@ pub(super) fn folder_preview(ui: &mut egui::Ui, images: &mut ImageCache, items: 
         ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0), galley, ui.visuals().text_color());
     }
     if total > items.len() {
-        ui.label(RichText::new(crate::i18n::tf("… ve {} öğe daha", &[&(total - items.len())])).weak());
+        ui.label(RichText::new(crate::i18n::tf("… ve {} öğe daha", &[&crate::format::count(total - items.len())])).weak());
     }
 }
 
@@ -106,7 +106,7 @@ impl App {
             if sel.count > 1 {
                 ui.vertical_centered(|ui| {
                     ui.label(icon_rt("📚").size(64.0));
-                    ui.heading(crate::i18n::tf("{} öğe seçildi", &[&sel.count]));
+                    ui.heading(crate::i18n::tf("{} öğe seçildi", &[&crate::format::count(sel.count)]));
                     ui.label(RichText::new(crate::i18n::tf("Dosyaların toplam boyutu: {}", &[&crate::format::size(sel.size)])).weak());
                 });
                 return;
@@ -125,7 +125,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(RichText::new(path_label(&path)).size(17.0).strong()).wrap());
                 if entry.is_none() {
-                    ui.label(RichText::new(crate::i18n::tf("{} öğe", &[&count])).weak());
+                    ui.label(RichText::new(crate::i18n::tf("{} öğe", &[&crate::format::count(count)])).weak());
                 }
             });
             let Some(e) = entry else { return };
@@ -145,7 +145,7 @@ impl App {
                 };
                 row(crate::i18n::t("Tür"), tn);
                 if !e.is_dir {
-                    row(crate::i18n::t("Boyut"), crate::i18n::tf("{}  ({} bayt)", &[&crate::format::size(e.size), &e.size]));
+                    row(crate::i18n::t("Boyut"), crate::i18n::tf("{}  ({} bayt)", &[&crate::format::size(e.size), &crate::format::count(e.size as usize)]));
                 } else if let Some(s) = self.dir_sizes.lock().unwrap().get(&e.path) {
                     row(crate::i18n::t("Boyut"), crate::format::size(*s));
                 }

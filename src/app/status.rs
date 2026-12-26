@@ -39,15 +39,15 @@ impl App {
             if t.lists_files() {
                 let sel = t.selection_totals();
                 if !t.filter.is_empty() && t.search.is_none() {
-                    ui.label(RichText::new(crate::i18n::tf("(filtre: {} / {})", &[&t.view.len(), &t.entries.len()])).color(p.weak));
+                    ui.label(RichText::new(crate::i18n::tf("(filtre: {} / {})", &[&crate::format::count(t.view.len()), &crate::format::count(t.entries.len())])).color(p.weak));
                 }
                 if sel.count > 0 {
-                    let s = if sel.size > 0 { crate::i18n::tf("{} öğe seçildi  {}", &[&sel.count, &crate::format::size(sel.size)]) } else { crate::i18n::tf("{} öğe seçildi", &[&sel.count]) };
+                    let s = if sel.size > 0 { crate::i18n::tf("{} öğe seçildi  {}", &[&crate::format::count(sel.count), &crate::format::size(sel.size)]) } else { crate::i18n::tf("{} öğe seçildi", &[&crate::format::count(sel.count)]) };
                     ui.label(s);
                     bar(ui);
                 }
                 if let Some(srch) = &t.search {
-                    let scanned = srch.handle.scanned.load(Relaxed);
+                    let scanned = crate::format::count(srch.handle.scanned.load(Relaxed) as usize);
                     if srch.done {
                         ui.label(RichText::new(crate::i18n::tf("Arama tamamlandı · {} klasör · {} sn", &[&scanned, &format!("{:.2}", srch.elapsed.as_secs_f32())])).color(p.weak));
                     } else {
