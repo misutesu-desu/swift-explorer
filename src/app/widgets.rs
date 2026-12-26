@@ -56,7 +56,7 @@ pub(super) fn draw_icon(painter: &egui::Painter, images: &mut ImageCache, path: 
             painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         Img::Failed => paint_fallback(painter, rect, is_dir),
-        Img::Pending => {}
+        Img::Pending(since) => paint_waiting(painter, rect, is_dir, since),
     }
 }
 
@@ -135,6 +135,29 @@ pub(super) fn paint_fallback(painter: &egui::Painter, rect: Rect, is_dir: bool) 
     }
 }
 
+/// Simge bu kadar sürede gelirse yer tutucu hiç görünmez, yoksa hızlı gelen simgeler yanıp söner
+const PLACEHOLDER_DELAY: Duration = Duration::from_millis(80);
+
+/// Görüntü yer tutucu gerektirecek kadar gecikti mi. Gecikmediyse süre dolunca yeniden çizdirir.
+pub(super) fn waited_long(ctx: &egui::Context, since: Instant) -> bool {
+    match PLACEHOLDER_DELAY.checked_sub(since.elapsed()) {
+        Some(left) if !left.is_zero() => {
+            ctx.request_repaint_after(left);
+            false
+        }
+        _ => true,
+    }
+}
+
+/// Simge beklenirken sade simgenin soluk hâli
+pub(super) fn paint_waiting(painter: &egui::Painter, rect: Rect, is_dir: bool, since: Instant) {
+    if waited_long(painter.ctx(), since) {
+        let mut faint = painter.clone();
+        faint.multiply_opacity(0.35);
+        paint_fallback(&faint, rect, is_dir);
+    }
+}
+
 /// Ekrana sistem ikonunu ya da (yüklenemezse) sade bir yedek simge çizer.
 pub(super) fn paint_icon(ui: &mut egui::Ui, images: &mut ImageCache, path: &Path, is_dir: bool, ext: &str, plain_dir: bool, size: f32, fallback: &str) -> egui::Response {
     let px = icon_px(ui.ctx(), size);
@@ -148,7 +171,7 @@ pub(super) fn paint_icon(ui: &mut egui::Ui, images: &mut ImageCache, path: &Path
             let _ = fallback;
             paint_fallback(ui.painter(), rect, is_dir);
         }
-        Img::Pending => {}
+        Img::Pending(since) => paint_waiting(ui.painter(), rect, is_dir, since),
     }
     resp
 }

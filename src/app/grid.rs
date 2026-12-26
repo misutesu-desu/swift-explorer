@@ -126,7 +126,18 @@ impl App {
                                 }
                             }
                             Img::Failed => paint_fallback(&painter, img_rect, e.is_dir),
-                            Img::Pending => {}
+                            // Küçük resim gecikirse dosyanın türünün simgesi gösterilir
+                            Img::Pending(since) if thumb => {
+                                if waited_long(&ctx, since) {
+                                    match images.get(&icon_key(&e.path, false, &e.ext, px, false), &e.path, px, true) {
+                                        Img::Ready(tex) => {
+                                            painter.image(tex.id(), fit_rect(tex.size_vec2(), img_rect), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+                                        }
+                                        _ => paint_waiting(&painter, img_rect, false, since),
+                                    }
+                                }
+                            }
+                            Img::Pending(since) => paint_waiting(&painter, img_rect, e.is_dir, since),
                         }
                         // Ad (en fazla 2 satır, ortalı) ya da yeniden adlandırma kutusu
                         let name_rect = Rect::from_min_max(egui::pos2(rect.left() + 4.0, img_rect.bottom() + 6.0), egui::pos2(rect.right() - 4.0, rect.bottom() - 2.0));

@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Instant;
 
 #[derive(Clone)]
 pub enum Img {
-    Pending,
+    /// İstendiği an
+    Pending(Instant),
     Ready(egui::TextureHandle),
     Failed,
 }
@@ -201,14 +203,15 @@ impl ImageCache {
             t.used = self.frame;
             return t.img.clone();
         }
-        self.textures.insert(key.to_string(), Slot { img: Img::Pending, used: self.frame });
+        let pending = Img::Pending(Instant::now());
+        self.textures.insert(key.to_string(), Slot { img: pending.clone(), used: self.frame });
         if self.take_early(key, path, size, icon_only) {
-            return Img::Pending;
+            return pending;
         }
         let (m, cv) = &*self.queue;
         m.lock().unwrap().push(Req { key: key.to_string(), path: path.to_path_buf(), size, icon_only });
         cv.notify_one();
-        Img::Pending
+        pending
     }
 
     /// Açılışta önceden istenmiş bir görüntüyse onu kullanır; hazırsa bir sonraki
@@ -234,7 +237,7 @@ impl ImageCache {
     /// Yüklenmeyi bekleyen görüntü var mı (açılışta pencereyi göstermek için)
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn busy(&self) -> bool {
-        self.textures.values().any(|t| matches!(t.img, Img::Pending))
+        self.textures.values().any(|t| matches!(t.img, Img::Pending(_)))
     }
 
     /// Bekleyen (henüz işlenmemiş) istekleri atar; klasör değişince eski istekler beklemesin.
@@ -286,7 +289,7 @@ impl ImageCache {
     /// En uzun süredir çizilmeyenleri bütçenin %75'ine inene dek bırakır
     fn evict(&mut self) {
         let mut order: Vec<(u64, String)> =
-            self.textures.iter().filter(|(_, s)| s.used < self.frame.saturating_sub(1) && !matches!(s.img, Img::Pending)).map(|(k, s)| (s.used, k.clone())).collect();
+            self.textures.iter().filter(|(_, s)| s.used < self.frame.saturating_sub(1) && !matches!(s.img, Img::Pending(_))).map(|(k, s)| (s.used, k.clone())).collect();
         order.sort_unstable();
         let target = BUDGET_BYTES / 4 * 3;
         for chunk in order.chunks(64) {
