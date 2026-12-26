@@ -1064,6 +1064,18 @@ mod tests {
         app.dialog = Dialog::None;
         apply(&mut app, Action::Navigate(late.clone()));
 
+        // Silinen klasör geçmişten düşer, sıradaki Geri ondan öncekine gider
+        let gone = root.join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        apply(&mut app, Action::Navigate(root.clone()));
+        apply(&mut app, Action::Navigate(gone.clone()));
+        apply(&mut app, Action::Up);
+        std::fs::remove_dir(&gone).unwrap();
+        apply(&mut app, Action::Back);
+        assert_eq!(app.tab().path, root);
+        apply(&mut app, Action::Back);
+        assert_eq!(app.tab().path, late);
+
         // Cevap, istendiği sekmeye uygulanır; kapanan sekmeninki düşer
         let id = app.tab().id;
         app.apply(Action::Navigate(root.clone()));

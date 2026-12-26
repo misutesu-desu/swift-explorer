@@ -481,6 +481,16 @@ impl Tab {
         }
     }
 
+    /// Sıradaki geri ya da ileri klasörü silinmiş, geçmişten düşer. Arada o kaldığı için
+    /// art arda gelen aynı klasöre de gidilmez.
+    pub fn drop_missing(&mut self, forward: bool) {
+        let list = if forward { &mut self.forward } else { &mut self.back };
+        list.pop();
+        while list.last().is_some_and(|v| v.path == self.path) {
+            list.pop();
+        }
+    }
+
     pub fn go_up(&mut self, ctx: &egui::Context) {
         if self.search.is_some() {
             self.exit_search(ctx);

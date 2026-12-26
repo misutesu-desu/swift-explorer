@@ -222,7 +222,13 @@ impl App {
         let load = matches!(lookup.action, Action::LoadTab);
         match (locks, is_file) {
             (Err(e), _) if load => self.tabs[i].error = Some(e.to_string()),
-            (Err(_), None) => self.toast(crate::i18n::tf("Windows \"{}\" öğesini bulamıyor. Adı doğru yazdığınızdan emin olun.", &[&lookup.path.display()]), true),
+            (Err(e), None) => {
+                // Ulaşılamayan ağ klasörü geri gelebilir, geçmişte kalır
+                if e.kind() == std::io::ErrorKind::NotFound && matches!(lookup.action, Action::Back | Action::Forward) {
+                    self.tabs[i].drop_missing(matches!(lookup.action, Action::Forward));
+                }
+                self.toast(crate::i18n::tf("Windows \"{}\" öğesini bulamıyor. Adı doğru yazdığınızdan emin olun.", &[&lookup.path.display()]), true)
+            }
             (Err(e), Some(_)) => self.toast(crate::i18n::tf("Klasör şifresi denetlenemedi: {}", &[&e]), true),
             (Ok(_), Some(true)) if load => {
                 self.tabs[i].show_file_in_folder();
