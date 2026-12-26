@@ -922,6 +922,8 @@ pub fn read_entry(path: &Path) -> Option<Entry> {
 /// Bundan büyük dosyalar parça parça kopyalanır: ilerleme görünür, iptal hemen işler
 const BIG_FILE: u64 = 32 * 1024 * 1024;
 
+static TEMP_COPIES: AtomicUsize = AtomicUsize::new(0);
+
 fn copy_file(t: &CopyTask, job: &Job) -> io::Result<()> {
     job.interrupted()?;
     // Uzun işte plan eskimiş olabilir; araya giren dosyanın üzerine yazma
@@ -929,19 +931,31 @@ fn copy_file(t: &CopyTask, job: &Job) -> io::Result<()> {
         return Err(already_exists(&t.dst));
     }
     *job.current.lock().unwrap() = t.src.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // Üzerine yazılacak dosya, yenisi tamamlanana kadar yerinde durur
+    let out = if t.new {
+        t.dst.clone()
+    } else {
+        t.dst.with_file_name(format!(".swift-copy-{}-{}", std::process::id(), TEMP_COPIES.fetch_add(1, Relaxed)))
+    };
+    let r = write_copy(t, &out, job).and_then(|_| if t.new { Ok(()) } else { fs::rename(&out, &t.dst) });
+    if r.is_err() {
+        let _ = fs::remove_file(&out);
+        return r;
+    }
+    job.files.fetch_add(1, Relaxed);
+    Ok(())
+}
+
+fn write_copy(t: &CopyTask, out: &Path, job: &Job) -> io::Result<()> {
     if t.len < BIG_FILE {
-        fs::copy(&t.src, &t.dst)?; // CopyFileExW: küçük dosyalar için en hızlısı
+        fs::copy(&t.src, out)?; // CopyFileExW: küçük dosyalar için en hızlısı
         job.done.fetch_add(t.len, Relaxed);
     } else {
         let mut r = fs::File::open(&t.src)?;
-        let mut w = fs::File::create(&t.dst)?;
+        let mut w = fs::File::create(out)?;
         let mut buf = vec![0u8; 4 * 1024 * 1024];
         loop {
-            if let Err(e) = job.interrupted() {
-                drop(w);
-                let _ = fs::remove_file(&t.dst);
-                return Err(e);
-            }
+            job.interrupted()?;
             let n = r.read(&mut buf)?;
             if n == 0 {
                 break;
@@ -953,7 +967,6 @@ fn copy_file(t: &CopyTask, job: &Job) -> io::Result<()> {
             let _ = w.set_modified(m);
         }
     }
-    job.files.fetch_add(1, Relaxed);
     Ok(())
 }
 
@@ -1970,6 +1983,39 @@ mod tests {
         assert_eq!(fs::read_dir(&out).unwrap().count(), 5);
         let left: Vec<_> = fs::read_dir(&src).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["keep"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("swift-explorer-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn put(p: PathBuf, text: &str) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    #[test]
+    fn a_failed_replace_keeps_the_old_file() {
+        let root = test_dir("replace");
+        put(root.join("old"), "eski");
+        let task = CopyTask { src: root.join("yok"), dst: root.join("old"), len: 1, modified: None, source: 0, top: true, new: false, record: false };
+        assert!(copy_file(&task, &Job::new(String::new(), JobKind::Transfer)).is_err());
+        fs::File::create(root.join("big")).unwrap().set_len(BIG_FILE).unwrap();
+        let job = Job::new(String::new(), JobKind::Transfer);
+        job.cancel.store(true, Relaxed);
+        let big = CopyTask { src: root.join("big"), len: BIG_FILE, ..task };
+        assert!(write_copy(&big, &root.join("part"), &job).is_err());
+        assert!(copy_file(&big, &job).is_err());
+        assert_eq!(fs::read_to_string(root.join("old")).unwrap(), "eski");
+        job.cancel.store(false, Relaxed);
+        copy_file(&big, &job).unwrap();
+        assert_eq!(fs::metadata(root.join("old")).unwrap().len(), BIG_FILE);
+        fs::remove_file(root.join("part")).unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
         fs::remove_dir_all(&root).unwrap();
     }
 
