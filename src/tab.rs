@@ -41,6 +41,24 @@ pub struct Search {
     counted_at: Instant,
 }
 
+/// Geçmişteki bir klasör ve kullanıcının onu bıraktığı hâli
+#[derive(Clone, Default)]
+pub struct Visit {
+    pub path: PathBuf,
+    scroll: f32,
+    /// Seçim ve imleç adla saklanır, geri dönünce liste değişmiş olabilir
+    selection: HashSet<String>,
+    cursor: Option<String>,
+    anchor: Option<String>,
+    collapsed_groups: HashSet<String>,
+}
+
+impl Visit {
+    fn new(path: PathBuf) -> Visit {
+        Visit { path, ..Default::default() }
+    }
+}
+
 pub struct Tab {
     pub path: PathBuf,
     pub entries: Vec<Entry>,
@@ -53,8 +71,14 @@ pub struct Tab {
     pub cursor: Option<usize>,
     pub anchor: Option<usize>,
     pub scroll_to_cursor: bool,
-    pub back: Vec<PathBuf>,
-    pub forward: Vec<PathBuf>,
+    /// Listenin şu anki kaydırma konumu, görünümler her karede yazar
+    pub scroll: f32,
+    /// Görünümün bir sonraki çizimde geçeceği kaydırma konumu
+    pub restore_scroll: Option<f32>,
+    pub back: Vec<Visit>,
+    pub forward: Vec<Visit>,
+    /// Klasörün yükleme bitince geri gelecek hâli
+    restore: Option<Visit>,
     pub filter: String,
     /// Kayıtlı ama henüz okunmamış sekme
     lazy: bool,
@@ -128,8 +152,11 @@ impl Tab {
             cursor: None,
             anchor: None,
             scroll_to_cursor: false,
+            scroll: 0.0,
+            restore_scroll: None,
             back: vec![],
             forward: vec![],
+            restore: None,
             filter: String::new(),
             loader: None,
             progressive: true,
@@ -159,9 +186,9 @@ impl Tab {
     }
 
     pub fn ensure_loaded(&mut self, ctx: &egui::Context) {
-        if std::mem::take(&mut self.lazy) {
-            let p = std::mem::take(&mut self.path);
-            self.navigate(p, false, ctx);
+        if self.lazy {
+            let v = self.visit();
+            self.open(v, ctx);
         }
     }
 
@@ -174,8 +201,10 @@ impl Tab {
     }
 
     pub fn relock(&mut self) {
+        let restore = self.visit();
         self.cancel_search();
         let mut tab = Self::new_lazy(std::mem::take(&mut self.path));
+        tab.restore = Some(restore);
         tab.back = std::mem::take(&mut self.back);
         tab.forward = std::mem::take(&mut self.forward);
         *self = tab;
@@ -218,14 +247,60 @@ impl Tab {
     pub fn navigate(&mut self, path: PathBuf, push_history: bool, ctx: &egui::Context) {
         let path = normalize(&path);
         if push_history && path != self.path && !self.path.as_os_str().is_empty() {
-            self.back.push(self.path.clone());
+            self.back.push(self.visit());
             self.forward.clear();
         }
+        self.open(Visit::new(path), ctx);
+    }
+
+    /// Klasörün şu anki hâli
+    fn visit(&self) -> Visit {
+        // Yükleme bitmediyse listede henüz geri gelecek konum yok
+        if let Some(v) = &self.restore {
+            return Visit { path: self.path.clone(), ..v.clone() };
+        }
+        if self.search.is_some() {
+            return Visit::new(self.path.clone());
+        }
+        let name = |i: usize| self.entries.get(i).map(|e| e.name.clone());
+        Visit {
+            path: self.path.clone(),
+            scroll: self.restore_scroll.unwrap_or(self.scroll),
+            selection: self.selection.iter().filter_map(|&i| name(i)).collect(),
+            cursor: self.cursor.and_then(name),
+            anchor: self.anchor.and_then(name),
+            collapsed_groups: self.collapsed_groups.clone(),
+        }
+    }
+
+    /// Kullanıcı yükleme sürerken bir şey seçtiyse ya da kaydırdıysa onunki kalır
+    fn restore_visit(&mut self) {
+        let Some(v) = self.restore.take() else { return };
+        if self.select_after_load.is_some() || !self.selection.is_empty() || self.cursor.is_some() {
+            return;
+        }
+        for (i, e) in self.entries.iter().enumerate() {
+            if v.selection.contains(&e.name) {
+                self.selection.insert(i);
+            }
+            if v.cursor.as_ref() == Some(&e.name) {
+                self.cursor = Some(i);
+            }
+            if v.anchor.as_ref() == Some(&e.name) {
+                self.anchor = Some(i);
+            }
+        }
+        if v.scroll > 0.0 && self.scroll == 0.0 {
+            self.restore_scroll = Some(v.scroll);
+        }
+    }
+
+    fn open(&mut self, visit: Visit, ctx: &egui::Context) {
         self.cancel_search();
         self.lazy = false;
         self.load_requested = false;
         self.folder_access.clear();
-        self.path = path;
+        self.path = visit.path.clone();
         self.filter.clear();
         self.entries.clear();
         self.pending.clear();
@@ -235,10 +310,14 @@ impl Tab {
         self.anchor = None;
         self.error = None;
         self.groups.clear();
-        self.collapsed_groups.clear();
+        self.collapsed_groups = visit.collapsed_groups.clone();
+        self.restore = Some(visit);
+        self.scroll = 0.0;
+        self.restore_scroll = Some(0.0);
         self.cursor_path = None;
         if self.is_home() {
             self.loader = None;
+            self.restore = None;
             self.watcher = None;
             self.watch_rx = None;
             self.free_space = None;
@@ -252,17 +331,18 @@ impl Tab {
     }
 
     pub fn go_back(&mut self, ctx: &egui::Context) {
-        if let Some(p) = self.back.pop() {
-            self.forward.push(self.path.clone());
+        if let Some(v) = self.back.pop() {
+            self.forward.push(self.visit());
             self.select_after_load = None;
-            self.navigate(p, false, ctx);
+            self.open(v, ctx);
         }
     }
 
     pub fn go_forward(&mut self, ctx: &egui::Context) {
-        if let Some(p) = self.forward.pop() {
-            self.back.push(self.path.clone());
-            self.navigate(p, false, ctx);
+        if let Some(v) = self.forward.pop() {
+            self.back.push(self.visit());
+            self.select_after_load = None;
+            self.open(v, ctx);
         }
     }
 
@@ -454,6 +534,9 @@ impl Tab {
                 let new = std::mem::take(&mut self.pending);
                 self.swap_in(new);
             }
+            if self.error.is_none() {
+                self.restore_visit();
+            }
             self.view_dirty = true;
         }
 
@@ -602,5 +685,78 @@ impl Tab {
         self.selection.clear();
         self.selection.extend(self.view[lo..=hi].iter().copied());
         self.cursor = Some(self.view[row]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Yükleme bitene kadar kareleri taklit eder
+    fn settle(t: &mut Tab, ctx: &egui::Context) {
+        let started = Instant::now();
+        while t.is_loading() {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            t.poll(ctx);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        t.rebuild_view(SortKey::Name, true, true, false);
+    }
+
+    fn index(t: &Tab, name: &str) -> usize {
+        t.entries.iter().position(|e| e.name == name).unwrap()
+    }
+
+    #[test]
+    fn back_and_forward_restore_the_position() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-visit-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("alt")).unwrap();
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(root.join(n), b"x").unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut t = Tab::new(root.clone(), &ctx);
+        settle(&mut t, &ctx);
+        t.restore_scroll = None;
+        t.scroll = 420.0;
+        t.selection = HashSet::from([index(&t, "a.txt"), index(&t, "c.txt")]);
+        t.cursor = Some(index(&t, "c.txt"));
+        t.anchor = Some(index(&t, "a.txt"));
+        t.collapsed_groups.insert("Dün".into());
+
+        t.navigate(root.join("alt"), true, &ctx);
+        assert_eq!(t.restore_scroll, Some(0.0));
+        assert!(t.collapsed_groups.is_empty());
+        settle(&mut t, &ctx);
+        // Araya giren dosya sıraları kaydırsa da aynı adlar seçilir
+        std::fs::write(root.join("0.txt"), b"x").unwrap();
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        t.go_back(&ctx);
+        settle(&mut t, &ctx);
+        assert_eq!(t.path, root);
+        assert_eq!(t.restore_scroll, Some(420.0));
+        assert_eq!(t.selection, HashSet::from([index(&t, "c.txt")]));
+        assert_eq!(t.cursor, Some(index(&t, "c.txt")));
+        assert!(t.collapsed_groups.contains("Dün"));
+
+        t.go_forward(&ctx);
+        settle(&mut t, &ctx);
+        assert_eq!(t.path, root.join("alt"));
+        assert!(t.selection.is_empty());
+
+        t.go_up(&ctx);
+        settle(&mut t, &ctx);
+        assert_eq!(t.selection, HashSet::from([index(&t, "alt")]));
+
+        // Yükleme bitmeden geçilen klasörün konumu geçmişte korunur
+        t.go_back(&ctx);
+        t.go_back(&ctx);
+        t.go_forward(&ctx);
+        t.go_back(&ctx);
+        settle(&mut t, &ctx);
+        assert_eq!(t.path, root);
+        assert_eq!(t.selection, HashSet::from([index(&t, "c.txt")]));
+        drop(t);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

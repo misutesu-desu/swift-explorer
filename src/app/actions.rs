@@ -93,8 +93,8 @@ impl App {
             Action::LoadTab if t.is_lazy() => Some((t.path.clone(), false)),
             Action::ToggleSplit if self.split.is_none() => Some((t.path.clone(), false)),
             Action::Up => t.up_target().map(|p| (p, false)),
-            Action::Back => t.back.last().cloned().map(|p| (p, false)),
-            Action::Forward => t.forward.last().cloned().map(|p| (p, false)),
+            Action::Back => t.back.last().map(|v| (v.path.clone(), false)),
+            Action::Forward => t.forward.last().map(|v| (v.path.clone(), false)),
             _ => None,
         };
         let access = if let Some((path, file)) = destination {
