@@ -414,6 +414,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Uygulamalar yükleniyor…", "正在加载应用…"),
     ("Ctrl+Y / Ctrl+Shift+Z", "Ctrl+Y / Ctrl+Shift+Z"),
     ("Yinele: geri alınan işlemi yeniden yap", "恢复：重新执行已撤消的操作"),
+    ("Yinele", "恢复"),
     ("Yinelenecek bir işlem yok", "没有可恢复的操作"),
     ("İşlem yinelendi", "已恢复操作"),
     ("Yinelenemedi: {}", "无法恢复：{}"),

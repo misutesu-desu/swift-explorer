@@ -414,6 +414,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Uygulamalar yükleniyor…", "アプリを読み込んでいます…"),
     ("Ctrl+Y / Ctrl+Shift+Z", "Ctrl+Y / Ctrl+Shift+Z"),
     ("Yinele: geri alınan işlemi yeniden yap", "やり直し: 元に戻した操作をもう一度行う"),
+    ("Yinele", "やり直し"),
     ("Yinelenecek bir işlem yok", "やり直す操作はありません"),
     ("İşlem yinelendi", "操作をやり直しました"),
     ("Yinelenemedi: {}", "やり直せませんでした: {}"),

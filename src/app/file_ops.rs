@@ -60,6 +60,10 @@ impl History {
         self.undo.is_empty()
     }
 
+    pub(super) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     /// Geri alınabilecekler, sonuncusu en sonda
     pub(super) fn ops(&self) -> &[UndoOp] {
         &self.undo

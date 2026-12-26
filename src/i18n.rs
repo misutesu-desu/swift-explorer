@@ -573,6 +573,7 @@ static TABLE: &[(&str, &str)] = &[
     ("Uygulamalar yükleniyor…", "Loading apps…"),
     ("Ctrl+Y / Ctrl+Shift+Z", "Ctrl+Y / Ctrl+Shift+Z"),
     ("Yinele: geri alınan işlemi yeniden yap", "Redo: repeat what was undone"),
+    ("Yinele", "Redo"),
     ("Yinelenecek bir işlem yok", "Nothing to redo"),
     ("İşlem yinelendi", "Redone"),
     ("Yinelenemedi: {}", "Couldn't redo: {}"),

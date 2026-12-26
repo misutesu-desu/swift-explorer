@@ -414,6 +414,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Uygulamalar yükleniyor…", "Apps werden geladen…"),
     ("Ctrl+Y / Ctrl+Shift+Z", "Ctrl+Y / Ctrl+Shift+Z"),
     ("Yinele: geri alınan işlemi yeniden yap", "Wiederholen: Rückgängig gemachtes erneut ausführen"),
+    ("Yinele", "Wiederholen"),
     ("Yinelenecek bir işlem yok", "Nichts zu wiederholen"),
     ("İşlem yinelendi", "Aktion wiederholt"),
     ("Yinelenemedi: {}", "Konnte nicht wiederholt werden: {}"),

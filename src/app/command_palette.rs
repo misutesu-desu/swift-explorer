@@ -56,6 +56,9 @@ impl App {
         if !self.undo.is_empty() {
             add("Geri al                   Ctrl+Z", "", Cmd::Do(Action::Undo));
         }
+        if self.undo.can_redo() {
+            add("Yinele", "Ctrl+Y", Cmd::Do(Action::Redo));
+        }
         if !home {
             let target = t.first_selected().map_or(cur.clone(), |e| e.path.clone());
             add("Yolu kopyala (Ctrl+Shift+C)", "", Cmd::Do(Action::CopyPath));
