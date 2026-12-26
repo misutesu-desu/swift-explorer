@@ -249,7 +249,7 @@ impl App {
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 23.0), Sense::hover());
             ui.painter().hline(r.left() + 12.0..=r.right() - 12.0, r.center().y, Stroke::new(1.0_f32, line));
         };
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let mut out = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(4.0);
             let (r, _) = self.nav_row(ui, 0, None, Path::new(HOME_SHELL), crate::i18n::t("Giriş"), current.as_os_str().is_empty(), false);
@@ -354,6 +354,15 @@ impl App {
             }
             ui.add_space(8.0);
         });
+        // Dosya sürüklenirken kenarda kendiliğinden kayar
+        let shown = out.inner_rect;
+        let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|&p| shown.contains(p));
+        if let Some(p) = pointer.filter(|_| DragAndDrop::has_payload_of_type::<DragPaths>(ui.ctx())) {
+            let dt = ui.input(|i| i.stable_dt).min(0.05);
+            let max = (out.content_size.y - shown.height()).max(0.0);
+            out.state.offset.y = (out.state.offset.y + edge_speed(p.y, shown.y_range(), 36.0) * dt).clamp(0.0, max);
+            out.state.store(ui.ctx(), out.id);
+        }
     }
 }
 

@@ -48,7 +48,7 @@ pub(super) struct Marquee {
 }
 
 /// İmleç liste kenarına yaklaşınca saniyedeki kaydırma, yukarısı eksi. Kenardan uzaklaştıkça hızlanır.
-fn edge_speed(y: f32, list: egui::Rangef, zone: f32) -> f32 {
+pub(super) fn edge_speed(y: f32, list: egui::Rangef, zone: f32) -> f32 {
     let zone = zone.min(list.span() / 4.0);
     let up = (list.min + zone - y).max(0.0);
     let down = (y - (list.max - zone)).max(0.0);
