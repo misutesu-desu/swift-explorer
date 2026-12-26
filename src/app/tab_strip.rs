@@ -41,6 +41,21 @@ pub(super) fn caption_button(ui: &mut egui::Ui, kind: Caption) -> egui::Response
     resp
 }
 
+/// Sekmeyi `from` sırasından `to` sırasına taşır; etkin sekme ve bölmeler aynı sekmeleri göstermeyi sürdürür
+fn move_tab<T>(tabs: &mut Vec<T>, active: &mut usize, split: &mut Option<[usize; 2]>, from: usize, to: usize) {
+    let tab = tabs.remove(from);
+    tabs.insert(to, tab);
+    for i in std::iter::once(active).chain(split.iter_mut().flatten()) {
+        if *i == from {
+            *i = to;
+        } else if from < *i && *i <= to {
+            *i -= 1;
+        } else if to <= *i && *i < from {
+            *i += 1;
+        }
+    }
+}
+
 impl App {
     pub(super) fn tab_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let accent = self.accent;
@@ -63,6 +78,21 @@ impl App {
         ui.with_layout(Layout::left_to_right(Align::Max), |ui| {
             ui.set_min_height(TITLE_H);
             ui.spacing_mut().item_spacing.x = 0.0;
+            let pointer = ui.input(|i| if i.pointer.primary_down() { i.pointer.latest_pos() } else { None });
+            match (self.tab_drag, pointer) {
+                // Bekleyen eylemler sekmeyi sırasıyla tanır; sıra onlar uygulandıktan sonra değişsin
+                (Some(from), Some(pos)) if from < n && actions.is_empty() && matches!(self.dialog, Dialog::None) => {
+                    let to = (((pos.x - ui.cursor().left()) / tab_w).max(0.0) as usize).min(n - 1);
+                    if to != from {
+                        move_tab(&mut self.tabs, &mut self.active, &mut self.split, from, to);
+                        self.tab_drag = Some(to);
+                    }
+                }
+                (_, None) => self.tab_drag = None,
+                _ => {}
+            }
+            // Tek sekme sıralanamaz, sürüklenince pencereyi taşır
+            let sense = if n > 1 { Sense::click_and_drag() } else { Sense::click() };
             for i in 0..n {
                 let active = i == self.active;
                 let (title, path) = {
@@ -70,7 +100,11 @@ impl App {
                     let title = if t.search.is_some() { t.title() } else { self.loc_name(&t.path) };
                     (title, t.path.clone())
                 };
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(tab_w, tab_h), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(tab_w, tab_h), sense);
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    self.active = i;
+                    self.tab_drag = Some(i);
+                }
                 let painter = ui.painter().clone();
                 let radius = CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
                 if active {
@@ -157,5 +191,28 @@ impl App {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_a_tab_keeps_active_and_split_on_the_same_tabs() {
+        let names = ["a", "b", "c", "d", "e"];
+        for from in 0..names.len() {
+            for to in 0..names.len() {
+                for active in 0..names.len() {
+                    let (mut tabs, mut now, mut split) = (names.to_vec(), active, Some([active, (active + 2) % names.len()]));
+                    move_tab(&mut tabs, &mut now, &mut split, from, to);
+                    assert_eq!(tabs[to], names[from]);
+                    assert_eq!(tabs[now], names[active]);
+                    assert_eq!(split.unwrap().map(|i| tabs[i]), [names[active], names[(active + 2) % names.len()]]);
+                    tabs.retain(|t| *t != names[from]);
+                    assert!(tabs.is_sorted());
+                }
+            }
+        }
     }
 }

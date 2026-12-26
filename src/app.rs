@@ -209,6 +209,8 @@ struct Preview {
 pub struct App {
     tabs: Vec<Tab>,
     active: usize,
+    /// Sürüklenen sekmenin şu anki sırası
+    tab_drag: Option<usize>,
     sort: SortKey,
     asc: bool,
     show_hidden: bool,
@@ -387,6 +389,7 @@ impl App {
         App {
             tabs,
             active,
+            tab_drag: None,
             sort: cfg.sort,
             asc: cfg.asc,
             show_hidden: cfg.show_hidden,
