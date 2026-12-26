@@ -92,7 +92,8 @@ impl App {
             if self.zoom_acc.abs() > 0.12 {
                 let up = self.zoom_acc > 0.0;
                 self.zoom_acc = 0.0;
-                let lvl = if up { (self.view_level + 1).min(VIEW_LEVELS.len() - 1) } else { self.view_level.saturating_sub(1) };
+                let view = self.look().view;
+                let lvl = if up { (view + 1).min(VIEW_LEVELS.len() - 1) } else { view.saturating_sub(1) };
                 actions.push(Action::SetView(lvl));
             }
         }
@@ -257,7 +258,7 @@ impl App {
         });
 
         // Ok tuşları: ayrıntılarda satır, simgelerde ızgara
-        let grid = self.view_level > 0;
+        let grid = self.shown_look().view > 0;
         let cols = if grid { self.grid_cols.max(1) as isize } else { 1 };
         let (n, shift, ctrl, step) = ctx.input(|i| {
             let mut step: Option<isize> = None;

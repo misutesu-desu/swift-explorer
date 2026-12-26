@@ -61,6 +61,43 @@ impl App {
         }
     }
 
+    fn saved_look(&self, path: &Path) -> Look {
+        self.folder_looks.get(path).unwrap_or(self.default_look)
+    }
+
+    /// Etkin sekmenin gittiği yerin görünümü, komutlar bunu değiştirir
+    pub(super) fn look(&self) -> Look {
+        self.tabs[self.active].look(|p| self.saved_look(p))
+    }
+
+    /// Etkin sekmede çizilen listenin görünümü
+    pub(super) fn shown_look(&self) -> Look {
+        self.tabs[self.active].shown_look(|p| self.saved_look(p))
+    }
+
+    /// Klasörde seçilen görünüm klasöre kaydedilir. Giriş ve Bu bilgisayar'da seçilen, kaydı
+    /// olmayan bütün klasörlerin varsayılanı olur.
+    pub(super) fn set_look(&mut self, look: Look) {
+        let old = self.look();
+        let t = &mut self.tabs[self.active];
+        // Okunmamış sekmenin klasörü şifreli olabilir, henüz bilinmiyor
+        if t.is_lazy() {
+            return;
+        }
+        if let Some(s) = &mut t.search {
+            s.look = Some(look);
+        } else if t.is_home() {
+            self.default_look = look;
+        } else if !t.folder_access.is_empty() {
+            t.look = Some(look);
+        } else {
+            self.folder_looks.set(&t.path, look, self.default_look, unix_now());
+        }
+        if (old.sort, old.asc) != (look.sort, look.asc) {
+            self.mark_views_dirty();
+        }
+    }
+
     pub(super) fn reload_active(&mut self, select: Option<PathBuf>) {
         let ctx = self.ctx.clone();
         let t = self.tab();
@@ -418,16 +455,12 @@ impl App {
             }
             Action::ExitSearch => self.tab().exit_search(&ctx),
             Action::Sort(k) => {
-                if self.sort == k {
-                    self.asc = !self.asc;
-                } else {
-                    self.sort = k;
-                    self.asc = k == SortKey::Name || k == SortKey::Type;
-                }
-                self.mark_views_dirty();
+                let old = self.look();
+                let asc = if old.sort == k { !old.asc } else { k == SortKey::Name || k == SortKey::Type };
+                self.set_look(Look { sort: k, asc, ..old });
             }
             Action::SetView(l) => {
-                self.view_level = l.min(VIEW_LEVELS.len() - 1);
+                self.set_look(Look { view: l.min(VIEW_LEVELS.len() - 1), ..self.look() });
                 self.tab().scroll_to_cursor = true;
             }
             Action::Undo => self.run_history(false),

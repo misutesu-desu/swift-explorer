@@ -25,7 +25,7 @@ mod tab_strip;
 mod theme;
 mod widgets;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -39,7 +39,7 @@ use crate::folder_lock::{self, FolderLock};
 use crate::fsutil::{self, Conflict, Entry, Job, JobKind, Locker, PreviewData, Retry, SortKey};
 use crate::scheme;
 use crate::shell::{self, ImageCache, Img, MenuResult};
-use crate::tab::{normalize, Tab, THIS_PC};
+use crate::tab::{normalize, Look, Tab, THIS_PC};
 use crate::win::{self, DriveInfo};
 
 use actions::*;
@@ -224,12 +224,12 @@ pub struct App {
     tab_drag: Option<usize>,
     /// Kapatılan sekmelerin yolu ve sırası, sonuncusu en sonda. Kilitli klasörün de yalnız yolu tutulur.
     closed_tabs: Vec<(PathBuf, usize)>,
-    sort: SortKey,
-    asc: bool,
+    /// Kaydı olmayan klasörlerin sıralaması ve görünümü
+    default_look: Look,
+    folder_looks: FolderLooks,
     show_hidden: bool,
     show_preview: bool,
     show_ext: bool,
-    view_level: usize,
     theme: u8,
     lang: u8,
     bookmarks: Vec<PathBuf>,
@@ -407,12 +407,11 @@ impl App {
             active,
             tab_drag: None,
             closed_tabs: vec![],
-            sort: cfg.sort,
-            asc: cfg.asc,
+            default_look: cfg.default_look(),
+            folder_looks: cfg.folder_looks,
             show_hidden: cfg.show_hidden,
             show_preview: cfg.show_preview,
             show_ext: cfg.show_ext,
-            view_level: cfg.view_level.min(VIEW_LEVELS.len() - 1),
             theme: cfg.theme,
             lang: cfg.lang,
             bookmarks: cfg.bookmarks,
@@ -705,11 +704,19 @@ impl eframe::App for App {
         for t in &mut self.tabs {
             t.poll(ctx);
         }
-        let (sort, asc, hidden) = (self.sort, self.asc, self.show_hidden);
         for t in &mut self.tabs {
+            if t.take_opened() {
+                if t.folder_access.is_empty() {
+                    self.folder_looks.touch(&t.path, unix_now());
+                } else {
+                    // Şifre başka bir yoldan ya da pencereden konmuş olabilir
+                    self.folder_looks.forget(&t.path);
+                }
+            }
             if t.view_dirty {
+                let look = t.look(|p| self.folder_looks.get(p).unwrap_or(self.default_look));
                 let grouped = self.grouped.contains(&t.path);
-                t.rebuild_view(sort, asc, hidden, grouped);
+                t.rebuild_view(look.sort, look.asc, self.show_hidden, grouped);
             }
         }
         // Yeni oluşturulan öğe listeye gelince yerinde adlandırmaya geç
@@ -975,6 +982,10 @@ mod tests {
         assert!(matches!(app.dialog, Dialog::None));
         assert_eq!(app.tab().path, locked);
         assert!(!app.tab().is_lazy());
+        // Şifreli klasörde seçilen görünüm sekmede kalır, klasörün yolu kaydedilmez
+        apply(&mut app, Action::SetView(3));
+        assert_eq!(app.look().view, 3);
+        assert!(app.folder_looks.get(&locked).is_none());
 
         apply(&mut app, Action::Up);
         apply(&mut app, Action::Back);
@@ -987,6 +998,9 @@ mod tests {
         assert!(folder_lock::own_lock(&locked).unwrap().is_none());
         apply(&mut app, Action::Navigate(locked.clone()));
         assert_eq!(app.tab().path, locked);
+        assert_eq!(app.look().view, 0);
+        apply(&mut app, Action::SetView(3));
+        assert!(app.folder_looks.get(&locked).is_some());
 
         apply(&mut app, Action::FolderPassword(locked.clone()));
         let Dialog::FolderPassword(prompt) = &mut app.dialog else { panic!("password setup is missing") };
@@ -995,6 +1009,10 @@ mod tests {
         assert!(matches!(app.dialog, Dialog::None));
         assert!(app.tab().is_lazy());
         assert!(app.tab().entries.is_empty());
+        assert!(app.folder_looks.get(&locked).is_none());
+        // Şifresi sorulmamış sekmede de kayıt oluşmaz
+        apply(&mut app, Action::SetView(3));
+        assert!(app.folder_looks.get(&locked).is_none());
 
         // Erişilemeyen klasörün sekmesi kapanmaz, klasör gelince aynı sekmede açılır
         let late = root.join("late");

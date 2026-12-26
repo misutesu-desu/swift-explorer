@@ -2,6 +2,69 @@
 
 use super::*;
 
+/// Görünümü hatırlanan klasör sayısı, dolunca en eski kullanılan düşer
+const MAX_LOOKS: usize = 500;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct SavedLook {
+    #[serde(flatten)]
+    look: Look,
+    /// Son kullanım, Unix saniyesi
+    used: u64,
+}
+
+/// Varsayılandan farklı görünümü olan klasörler
+#[derive(Clone, Default, Serialize)]
+#[serde(transparent)]
+pub(super) struct FolderLooks(BTreeMap<String, SavedLook>);
+
+impl<'de> Deserialize<'de> for FolderLooks {
+    /// Tanınmayan kayıt atlanır, diğerleri kalır
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let all = BTreeMap::<String, serde_json::Value>::deserialize(d)?;
+        let known = all.into_iter().filter_map(|(k, v)| Some((k, serde_json::from_value::<SavedLook>(v).ok()?)));
+        Ok(FolderLooks(known.filter(|(_, s)| s.look.view < VIEW_LEVELS.len()).collect()))
+    }
+}
+
+fn look_key(path: &Path) -> String {
+    let p = normalize(path);
+    let s = p.to_string_lossy();
+    if cfg!(windows) { s.to_lowercase() } else { s.into_owned() }
+}
+
+impl FolderLooks {
+    pub(super) fn get(&self, path: &Path) -> Option<Look> {
+        self.0.get(&look_key(path)).map(|s| s.look)
+    }
+
+    /// Varsayılana dönen klasörün kaydı silinir
+    pub(super) fn set(&mut self, path: &Path, look: Look, default: Look, now: u64) {
+        let key = look_key(path);
+        self.0.remove(&key);
+        if look == default {
+            return;
+        }
+        while self.0.len() >= MAX_LOOKS {
+            let Some(oldest) = self.0.iter().min_by_key(|(_, s)| s.used).map(|(k, _)| k.clone()) else { break };
+            self.0.remove(&oldest);
+        }
+        self.0.insert(key, SavedLook { look, used: now });
+    }
+
+    pub(super) fn touch(&mut self, path: &Path, now: u64) {
+        if let Some(s) = self.0.get_mut(&look_key(path)) {
+            s.used = now;
+        }
+    }
+
+    /// Klasörün ve altındakilerin kaydını siler; şifre konan klasör alt klasörlerini de korur
+    pub(super) fn forget(&mut self, path: &Path) {
+        let key = look_key(path);
+        self.0.retain(|k, _| !Path::new(k).starts_with(&key));
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Config {
@@ -11,9 +74,11 @@ pub(super) struct Config {
     pub(super) show_hidden: bool,
     pub(super) show_preview: bool,
     pub(super) show_ext: bool,
+    /// Sıralama, yön ve görünüm: kaydı olmayan klasörlerin varsayılanı
     pub(super) sort: SortKey,
     pub(super) asc: bool,
     pub(super) view_level: usize,
+    pub(super) folder_looks: FolderLooks,
     pub(super) theme: u8,
     /// 0 = Windows diline göre, 1 = Türkçe, 2 = İngilizce
     pub(super) lang: u8,
@@ -46,6 +111,7 @@ impl Default for Config {
             sort: SortKey::Name,
             asc: true,
             view_level: 0,
+            folder_looks: FolderLooks::default(),
             theme: 0,
             lang: 0,
             recent: vec![],
@@ -58,6 +124,12 @@ impl Default for Config {
             hidden_shell_items: vec![],
             col_widths: vec![],
         }
+    }
+}
+
+impl Config {
+    pub(super) fn default_look(&self) -> Look {
+        Look { sort: self.sort, asc: self.asc, view: self.view_level.min(VIEW_LEVELS.len() - 1) }
     }
 }
 
@@ -209,9 +281,10 @@ pub fn prefetch_startup(start: Option<PathBuf>) {
     let cfg = load_config();
     let (paths, active) = startup_tabs(&cfg, start);
     let first = Some(normalize(&paths[active])).filter(|p| !crate::tab::is_virtual(p));
-    let level = cfg.view_level.min(VIEW_LEVELS.len() - 1);
+    let look = first.as_ref().and_then(|d| cfg.folder_looks.get(d)).unwrap_or(cfg.default_look());
+    let (sort, asc, level) = (look.sort, look.asc, look.view);
     let grouped = first.as_ref().is_some_and(|d| cfg.grouped.contains(d));
-    let (sort, asc, show_hidden) = (cfg.sort, cfg.asc, cfg.show_hidden);
+    let show_hidden = cfg.show_hidden;
     // Gezinti bölmesi ve sekme şeridi: açılış klasörü yanıt vermese de hazır olsun
     std::thread::spawn(move || {
         let small = px_bucket(16.0 * shell::system_scale());
@@ -311,9 +384,10 @@ impl App {
             show_hidden: self.show_hidden,
             show_preview: self.show_preview,
             show_ext: self.show_ext,
-            sort: self.sort,
-            asc: self.asc,
-            view_level: self.view_level,
+            sort: self.default_look.sort,
+            asc: self.default_look.asc,
+            view_level: self.default_look.view,
+            folder_looks: self.folder_looks.clone(),
             theme: self.theme,
             lang: self.lang,
             recent: self.recent.clone(),
@@ -343,6 +417,77 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DEFAULT: Look = Look { sort: SortKey::Name, asc: true, view: 0 };
+    const LARGE: Look = Look { sort: SortKey::Size, asc: false, view: 3 };
+
+    fn folder(i: usize) -> PathBuf {
+        std::env::temp_dir().join(format!("klasor{i}"))
+    }
+
+    #[test]
+    fn least_recently_used_look_is_dropped() {
+        let mut looks = FolderLooks::default();
+        for i in 0..MAX_LOOKS {
+            looks.set(&folder(i), LARGE, DEFAULT, i as u64);
+        }
+        looks.touch(&folder(0), 10_000);
+        looks.set(&folder(2), DEFAULT, LARGE, 10_001);
+        assert_eq!(looks.0.len(), MAX_LOOKS);
+        looks.set(&folder(MAX_LOOKS), LARGE, DEFAULT, 10_002);
+        assert_eq!(looks.0.len(), MAX_LOOKS);
+        assert_eq!(looks.get(&folder(1)), None);
+        assert_eq!(looks.get(&folder(2)), Some(DEFAULT));
+        for i in [0, 3, MAX_LOOKS] {
+            assert_eq!(looks.get(&folder(i)), Some(LARGE));
+        }
+    }
+
+    #[test]
+    fn returning_to_the_default_forgets_the_folder() {
+        let mut looks = FolderLooks::default();
+        looks.set(&folder(1), LARGE, DEFAULT, 1);
+        // Alt klasör üst klasörün görünümünü almaz
+        assert_eq!(looks.get(&folder(1).join("alt")), None);
+        // Sondaki ayırıcı aynı klasör demektir
+        assert_eq!(looks.get(&folder(1).join("")), Some(LARGE));
+        looks.set(&folder(1), DEFAULT, DEFAULT, 2);
+        assert!(looks.0.is_empty());
+        // Kaydı olmayan klasörü açmak kayıt oluşturmaz
+        looks.touch(&folder(1), 3);
+        assert!(looks.0.is_empty());
+    }
+
+    #[test]
+    fn locking_a_folder_forgets_everything_below_it() {
+        let mut looks = FolderLooks::default();
+        for p in [folder(1), folder(1).join("alt"), folder(10)] {
+            looks.set(&p, LARGE, DEFAULT, 1);
+        }
+        looks.forget(&folder(1));
+        assert_eq!(looks.0.len(), 1);
+        assert_eq!(looks.get(&folder(10)), Some(LARGE));
+    }
+
+    #[test]
+    fn unknown_folder_looks_are_skipped() {
+        let old = parse_config(r#"{"sort":"Size","asc":false,"view_level":3}"#).unwrap();
+        assert_eq!(old.default_look(), LARGE);
+        assert!(old.folder_looks.0.is_empty());
+
+        // Sonraki bir sürümün yazdığı değerler yalnız kendi kaydını düşürür
+        let good = r#"{"sort":"Size","asc":false,"view":3,"used":5}"#;
+        let looks = format!(r#"{{"a":{good},"b":{{"sort":"Colour","asc":true,"view":0,"used":5}},"c":{{"sort":"Name","asc":true,"view":99,"used":5}},"d":7}}"#);
+        let new = parse_config(&format!(r#"{{"view_level":2,"folder_looks":{looks}}}"#)).unwrap();
+        assert_eq!(new.default_look(), Look { view: 2, ..DEFAULT });
+        assert_eq!(new.folder_looks.0.keys().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(new.folder_looks.get(Path::new("a")), Some(LARGE));
+        let odd = parse_config(r#"{"asc":false,"folder_looks":[1]}"#).unwrap();
+        assert!(!odd.asc && odd.folder_looks.0.is_empty());
+
+        let again = parse_config(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!(again.folder_looks.get(Path::new("a")), Some(LARGE));
+    }
 
     #[test]
     fn unknown_values_only_reset_their_own_setting() {

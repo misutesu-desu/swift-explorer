@@ -53,6 +53,9 @@ impl App {
                             self.reset_subdirs();
                             self.lookups.restart(ctx);
                             self.recent.retain(|path| !outcome.hide_recent.contains(path));
+                            for path in outcome.hide_recent.iter().chain([&prompt.folder]) {
+                                self.folder_looks.forget(path);
+                            }
                             self.toast(t(if matches!(prompt.mode, FolderPasswordMode::Set) { "Klasör şifresi ayarlandı." } else { "Klasör şifresi kaldırıldı." }), false);
                             ctx.request_repaint();
                         }

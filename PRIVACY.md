@@ -6,7 +6,7 @@ Swift Explorer reads file names, paths, sizes and dates to list, sort and search
 
 ## Saved folders and settings
 
-Swift Explorer saves bookmarks, open tab paths, the active tab and up to 30 recent folder paths so you can return to them. It also remembers which folders you group by date, your display and background preferences, and when it last checked for updates.
+Swift Explorer saves bookmarks, open tab paths, the active tab and up to 30 recent folder paths so you can return to them. It also remembers which folders you group by date, the sort order and view of up to 500 folders where you changed them, your display and background preferences, and when it last checked for updates.
 
 These settings stay in a plain-text file between sessions. Anyone who can read the file can see the saved paths.
 

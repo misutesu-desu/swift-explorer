@@ -28,7 +28,7 @@ pub(super) fn tiles_in(lines: &[(f32, f32, GLine)], tile: Vec2, gap: f32, r: Rec
 
 impl App {
     pub(super) fn grid_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> Shown {
-        let size = VIEW_LEVELS[self.view_level].0 as f32;
+        let size = VIEW_LEVELS[self.shown_look().view].0 as f32;
         // Explorer ölçüleri: 96 px simgede öğe aralığı ~122 px, ad en fazla 3 satır
         let tile_w = (size + 22.0).max(80.0);
         let tile_h = size + 76.0;

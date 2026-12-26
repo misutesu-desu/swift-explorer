@@ -8,6 +8,7 @@ impl App {
             let t = &self.tabs[self.active];
             (t.is_home(), t.search.is_some(), t.first_selected().is_some(), t.path.clone())
         };
+        let look = self.look();
         let can_paste = !home && !in_search;
         let p = pal_of(ui);
         ui.horizontal(|ui| {
@@ -64,22 +65,20 @@ impl App {
             let b = menu_btn(ui, g::SORT, crate::i18n::t("Sırala"), true, true);
             egui::menu::menu_custom_button(ui, b, |ui| {
                 for (k, n) in sort_names {
-                    if ui.radio(self.sort == k, n).clicked() {
-                        if self.sort != k {
+                    if ui.radio(look.sort == k, n).clicked() {
+                        if look.sort != k {
                             actions.push(Action::Sort(k));
                         }
                         ui.close_menu();
                     }
                 }
                 ui.separator();
-                if ui.radio(self.asc, crate::i18n::t("Artan")).clicked() {
-                    self.asc = true;
-                    self.mark_views_dirty();
+                if ui.radio(look.asc, crate::i18n::t("Artan")).clicked() {
+                    self.set_look(Look { asc: true, ..look });
                     ui.close_menu();
                 }
-                if ui.radio(!self.asc, crate::i18n::t("Azalan")).clicked() {
-                    self.asc = false;
-                    self.mark_views_dirty();
+                if ui.radio(!look.asc, crate::i18n::t("Azalan")).clicked() {
+                    self.set_look(Look { asc: false, ..look });
                     ui.close_menu();
                 }
                 ui.separator();
@@ -101,12 +100,12 @@ impl App {
                     });
                 });
             });
-            let view_glyph = if self.view_level == 0 { g::LIST } else { g::TILES };
+            let view_glyph = if look.view == 0 { g::LIST } else { g::TILES };
             let b = menu_btn(ui, view_glyph, crate::i18n::t("Görünüm"), true, true);
             egui::menu::menu_custom_button(ui, b, |ui| {
                 for (i, (_, n)) in VIEW_LEVELS.iter().enumerate() {
                     let sc = ["Ctrl+Shift+6", "Ctrl+Shift+4", "Ctrl+Shift+3", "Ctrl+Shift+2", "Ctrl+Shift+1"][i];
-                    if ui.radio(self.view_level == i, format!("{}    {sc}", crate::i18n::t(n))).clicked() {
+                    if ui.radio(look.view == i, format!("{}    {sc}", crate::i18n::t(n))).clicked() {
                         actions.push(Action::SetView(i));
                         ui.close_menu();
                     }

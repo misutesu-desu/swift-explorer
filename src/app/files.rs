@@ -126,7 +126,7 @@ impl App {
         if shift_rclick {
             actions.push(Action::ShellMenu { extended: true });
         } else {
-            let lvl = self.view_level;
+            let lvl = self.shown_look().view;
             bg.context_menu(|ui| background_menu(ui, &current, in_search, can_undo, lvl, actions));
         }
 
@@ -164,7 +164,7 @@ impl App {
             let t = self.tab();
             t.restore_scroll.get_or_insert(t.scroll);
         }
-        let shown = if self.view_level == 0 { self.details_view(ui, actions) } else { self.grid_view(ui, actions) };
+        let shown = if self.shown_look().view == 0 { self.details_view(ui, actions) } else { self.grid_view(ui, actions) };
 
         // Boş alana bırakma: bu klasöre
         if !in_search {

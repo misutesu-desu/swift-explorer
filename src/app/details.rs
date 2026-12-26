@@ -172,8 +172,9 @@ impl Lines {
 
 impl App {
     pub(super) fn details_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> Shown {
-        let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, cut_paths, dir_sizes, sort, asc, shell_menu, shell_wanted, hidden_shell, col_widths, .. } = self;
-        let (sort, asc, show_ext, accent) = (*sort, *asc, *show_ext, *accent);
+        let Look { sort, asc, .. } = self.shown_look();
+        let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, cut_paths, dir_sizes, shell_menu, shell_wanted, hidden_shell, col_widths, .. } = self;
+        let (show_ext, accent) = (*show_ext, *accent);
         let t = &mut tabs[*active];
         let in_search = t.search.is_some();
         let cutting = matches!(clipboard, Some((_, true)));

@@ -8,6 +8,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use notify::{RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
 
 use crate::folder_lock::FolderLock;
 use crate::fsutil::{self, Entry, LoadMsg, Pattern, SearchHandle, SearchMsg, SortKey};
@@ -29,8 +30,19 @@ pub struct Group {
     pub collapsed: bool,
 }
 
+/// Bir klasörün sıralaması ve görünüm seviyesi
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Look {
+    pub sort: SortKey,
+    pub asc: bool,
+    /// `VIEW_LEVELS` sırası
+    pub view: usize,
+}
+
 pub struct Search {
     pub query: String,
+    /// Sonuçlar için seçilen görünüm, aramayla birlikte unutulur
+    pub look: Option<Look>,
     pub handle: SearchHandle,
     pub done: bool,
     pub started: Instant,
@@ -82,6 +94,8 @@ const LEAVE_TIME: Duration = Duration::from_millis(100);
 /// `path` değişti ama ekranda hâlâ önceki yerin içeriği var
 struct Leaving {
     from: PathBuf,
+    /// Kaydı tutulmayan görünümü; yoksa `from` klasörününki geçerli
+    look: Option<Look>,
     until: Instant,
 }
 
@@ -125,6 +139,10 @@ pub struct Tab {
     lazy: bool,
     load_requested: bool,
     pub folder_access: Vec<FolderLock>,
+    /// Şifreli klasörde seçilen görünüm; yolu diske yazılmasın diye yalnız sekmede durur
+    pub look: Option<Look>,
+    /// Yeni bir yere gidildi, görünüm kaydının kullanım zamanı henüz işlenmedi
+    opened: bool,
     loader: Option<Receiver<LoadMsg>>,
     progressive: bool,
     load_started: Instant,
@@ -219,6 +237,8 @@ impl Tab {
             lazy: false,
             load_requested: false,
             folder_access: vec![],
+            look: None,
+            opened: false,
         }
     }
 
@@ -301,6 +321,23 @@ impl Tab {
         self.shown().as_os_str() == THIS_PC
     }
 
+    /// Gidilen yerin görünümü. `saved` klasörün kayıtlı, kaydı yoksa varsayılan görünümünü verir.
+    pub fn look(&self, saved: impl Fn(&Path) -> Look) -> Look {
+        self.search.as_ref().and_then(|s| s.look).or(self.look).unwrap_or_else(|| saved(&self.path))
+    }
+
+    /// Ekrandaki listenin görünümü; yeni liste gelene kadar önceki klasörünki
+    pub fn shown_look(&self, saved: impl Fn(&Path) -> Look) -> Look {
+        match &self.leaving {
+            Some(l) => l.look.unwrap_or_else(|| saved(&l.from)),
+            None => self.look(saved),
+        }
+    }
+
+    pub fn take_opened(&mut self) -> bool {
+        std::mem::take(&mut self.opened)
+    }
+
     pub fn is_loading(&self) -> bool {
         self.loader.is_some() || self.waiting.is_some()
     }
@@ -372,12 +409,15 @@ impl Tab {
     }
 
     fn open(&mut self, visit: Visit, ctx: &egui::Context) {
+        let own = self.look.take();
+        let look = self.search.as_ref().and_then(|s| s.look).or(own);
         self.cancel_search();
         // Arka arkaya gezinirken süre uzamaz, ekranda hep ilk ayrılınan klasör kalır
         let leaving = self.leaving.take().or_else(|| {
-            (!self.lazy).then(|| Leaving { from: std::mem::take(&mut self.path), until: Instant::now() + LEAVE_TIME })
+            (!self.lazy).then(|| Leaving { from: std::mem::take(&mut self.path), look, until: Instant::now() + LEAVE_TIME })
         });
         self.lazy = false;
+        self.opened = true;
         self.load_requested = false;
         self.folder_access.clear();
         self.path = visit.path.clone();
@@ -532,6 +572,7 @@ impl Tab {
         self.view_dirty = true;
         self.search = Some(Search {
             query: self.filter.trim().to_string(),
+            look: None,
             handle: fsutil::spawn_search(roots, pattern, !self.is_home(), ctx.clone()),
             done: false,
             started: Instant::now(),
@@ -1019,6 +1060,77 @@ mod tests {
 }
 
 #[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    const fn look(view: usize) -> Look {
+        Look { sort: SortKey::Name, asc: true, view }
+    }
+
+    fn saved(p: &Path) -> Look {
+        look(if p.ends_with("eski") { 1 } else { 2 })
+    }
+
+    fn looks(t: &Tab) -> (usize, usize) {
+        (t.shown_look(saved).view, t.look(saved).view)
+    }
+
+    #[test]
+    fn new_look_arrives_with_the_new_list() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-look-{}", std::process::id()));
+        let (old, new) = (root.join("eski"), root.join("yeni"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let ctx = egui::Context::default();
+        let mut t = Tab::new_lazy(old.clone());
+        assert!(!t.take_opened());
+        t.ensure_loaded(&ctx);
+        assert!(t.take_opened() && !t.take_opened());
+        assert_eq!(looks(&t), (1, 1));
+
+        // Cevap vermeyen bir klasöre gidilirken eski liste eski görünümüyle kalır
+        let stall = |t: &mut Tab| {
+            let (tx, rx) = channel();
+            t.loader = Some(rx);
+            tx
+        };
+        let arrive = |t: &mut Tab, tx: std::sync::mpsc::Sender<LoadMsg>| {
+            tx.send(LoadMsg::Batch(vec![])).unwrap();
+            t.poll(&ctx);
+        };
+        t.navigate(new.clone(), true, &ctx);
+        let tx = stall(&mut t);
+        assert_eq!(looks(&t), (1, 2));
+        arrive(&mut t, tx);
+        assert_eq!(looks(&t), (2, 2));
+
+        // Şifreli klasörde seçilen görünüm sekmeyle gider, sonraki klasöre taşınmaz
+        t.look = Some(look(4));
+        t.navigate(old, true, &ctx);
+        let tx = stall(&mut t);
+        assert_eq!(looks(&t), (4, 1));
+        arrive(&mut t, tx);
+        assert_eq!(looks(&t), (1, 1));
+
+        // Aramada seçilen görünüm aramayla biter
+        t.filter = "a".into();
+        t.start_search(vec![], &ctx);
+        assert_eq!(looks(&t), (1, 1));
+        t.search.as_mut().unwrap().look = Some(look(3));
+        assert_eq!(looks(&t), (3, 3));
+        t.exit_search(&ctx);
+        assert_eq!(looks(&t), (1, 1));
+        t.filter = "a".into();
+        t.start_search(vec![], &ctx);
+        t.search.as_mut().unwrap().look = Some(look(3));
+        t.navigate(new, true, &ctx);
+        assert_eq!(looks(&t), (3, 2));
+        drop(t);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod view_tests {
     use super::*;
 
@@ -1093,6 +1205,7 @@ mod view_tests {
         let mut t = tab(&[]);
         t.search = Some(Search {
             query: String::new(),
+            look: None,
             handle: SearchHandle { rx, cancel: Default::default(), scanned: Default::default() },
             done: false,
             started: Instant::now(),

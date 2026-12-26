@@ -63,7 +63,8 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(4.0);
-                let grid = self.view_level > 0;
+                let view = self.look().view;
+                let grid = view > 0;
                 let toggle = |ui: &mut egui::Ui, glyph: &str, on: bool| {
                     let (rect, r) = ui.allocate_exact_size(egui::vec2(26.0, 20.0), Sense::click());
                     if on {
@@ -75,7 +76,7 @@ impl App {
                     r
                 };
                 if toggle(ui, g::ICONS_VIEW, grid).on_hover_text(crate::i18n::t("Büyük simgeler (Ctrl+Shift+2)")).clicked() {
-                    actions.push(Action::SetView(if grid { self.view_level } else { 3 }));
+                    actions.push(Action::SetView(if grid { view } else { 3 }));
                 }
                 if toggle(ui, g::LIST, !grid).on_hover_text(crate::i18n::t("Ayrıntılar (Ctrl+Shift+6)")).clicked() {
                     actions.push(Action::SetView(0));
