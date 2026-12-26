@@ -223,6 +223,72 @@ fn app_entries(ui: &mut egui::Ui, apps: &[&shell::ShellEntry], actions: &mut Vec
     }
 }
 
+/// Açık öğe menüsü. Satıra değil dosyaya bağlıdır: liste yenilenip satırlar kaysa da ilk açıldığı
+/// dosyanın menüsü kalır.
+pub(super) struct ItemMenu {
+    tab: u64,
+    path: PathBuf,
+    is_dir: bool,
+    /// Menüyü açan sağ tık, menü ilk kez çizilene dek
+    click: Option<egui::Response>,
+}
+
+impl ItemMenu {
+    pub(super) fn new(tab: u64, e: &Entry, click: &egui::Response) -> ItemMenu {
+        ItemMenu { tab, path: e.path.clone(), is_dir: e.is_dir, click: Some(click.clone()) }
+    }
+
+    /// Menüyü çizer, kapandıysa false döner
+    fn show(&mut self, ui: &egui::Ui, contents: impl FnOnce(&mut egui::Ui, &Path, bool)) -> bool {
+        let id = egui::Id::new("item_menu");
+        // Satırın sonraki karelerde çizilmesi gerekmez, menü ekranda yeri olmayan bir öğeye bağlanır
+        let host = match self.click.take() {
+            Some(mut row) => {
+                row.id = id;
+                row
+            }
+            // Tıklanabilir sayılmazsa egui onu odaklanabilir bir öğe olarak kaydeder
+            None => {
+                let mut host = ui.interact(Rect::NOTHING, id, Sense::hover());
+                host.sense = Sense::click();
+                host
+            }
+        };
+        host.context_menu(|ui| contents(ui, &self.path, self.is_dir));
+        host.context_menu_opened()
+    }
+
+    /// egui kendi açık menü kaydını bırakmazsa eski menünün üstüne gelen sağ tık yenisini açmaz
+    fn close(mut self, ui: &egui::Ui) {
+        self.show(ui, |ui, _, _| ui.close_menu());
+    }
+}
+
+impl App {
+    /// Etkin sekmede açılmış öğe menüsü; dosya listeden kalkınca kapanır
+    pub(super) fn show_item_menu(&mut self, ui: &egui::Ui, actions: &mut Vec<Action>) {
+        let Some(mut menu) = self.item_menu.take() else { return };
+        let t = &self.tabs[self.active];
+        if menu.tab != t.id {
+            // Öbür bölmenin menüsünü o bölme çizer
+            if self.split.is_some_and(|p| p.iter().any(|&i| self.tabs[i].id == menu.tab)) {
+                self.item_menu = Some(menu);
+            } else {
+                menu.close(ui);
+            }
+            return;
+        }
+        let listed = !t.is_leaving() && t.view.iter().any(|&i| t.entries[i].path.as_os_str() == menu.path.as_os_str());
+        let in_search = t.search.is_some();
+        let (shell, hidden, wanted) = (&self.shell_menu, &self.hidden_shell, &mut self.shell_wanted);
+        if !listed {
+            menu.close(ui);
+        } else if menu.show(ui, |ui, path, is_dir| item_menu(ui, path, is_dir, in_search, shell.items(path), hidden, wanted, actions)) {
+            self.item_menu = Some(menu);
+        }
+    }
+}
+
 /// "Bu bilgisayar" menüsü. `tree` kenar çubuğundaki satırın açık olup olmadığı,
 /// sayfanın boş alanında None. Genişlet/Daralt seçilirse true döner.
 pub(super) fn pc_menu(ui: &mut egui::Ui, tree: Option<bool>, actions: &mut Vec<Action>) -> bool {
@@ -346,6 +412,60 @@ mod tests {
         frame(vec![], true);
         frame(vec![], true);
         [before, frame(vec![], true)]
+    }
+
+    #[test]
+    fn an_item_menu_follows_its_file_when_rows_move() {
+        let ctx = egui::Context::default();
+        let mut menu: Option<ItemMenu> = None;
+        // Menünün gösterdiği dosyayı döner
+        let mut frame = |files: &[&str], events: Vec<egui::Event>| {
+            let mut shown = None;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0))), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for name in files {
+                        let (_, resp) = ui.allocate_exact_size(egui::vec2(200.0, 20.0), Sense::click_and_drag());
+                        if resp.secondary_clicked() {
+                            menu = Some(ItemMenu { tab: 0, path: name.into(), is_dir: false, click: Some(resp) });
+                        }
+                    }
+                    let Some(mut m) = menu.take() else { return };
+                    if !files.iter().any(|f| Path::new(f) == m.path) {
+                        m.close(ui);
+                    } else if m.show(ui, |ui, path, _| {
+                        ui.label("Aç");
+                        shown = Some(path.display().to_string());
+                    }) {
+                        menu = Some(m);
+                    }
+                });
+            });
+            shown
+        };
+        let at = |y| egui::pos2(50.0, y);
+        let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        let right = |y| [true, false].map(|down| button(at(y), egui::PointerButton::Secondary, down));
+        let open = |frame: &mut dyn FnMut(&[&str], Vec<egui::Event>) -> Option<String>, y| {
+            frame(&["a", "b"], vec![egui::Event::PointerMoved(at(y))]);
+            let [down, up] = right(y);
+            frame(&["a", "b"], vec![down]);
+            frame(&["a", "b"], vec![up])
+        };
+        assert_eq!(open(&mut frame, 15.0).as_deref(), Some("a"));
+        assert_eq!(frame(&["0", "a", "b"], vec![]).as_deref(), Some("a"));
+        // Dosya gidince kapanır, geri gelince kendiliğinden açılmaz
+        assert_eq!(frame(&["0", "b"], vec![]), None);
+        assert_eq!(frame(&["a", "b"], vec![]), None);
+        // Kapanan menünün durduğu yere sağ tıklanınca yenisi açılır
+        assert_eq!(open(&mut frame, 25.0).as_deref(), Some("a"));
+
+        // Dışarı tıklayınca kapanır
+        assert_eq!(open(&mut frame, 40.0).as_deref(), Some("b"));
+        assert_eq!(frame(&["a", "b"], vec![]).as_deref(), Some("b"));
+        let far = egui::pos2(390.0, 390.0);
+        frame(&["a", "b"], vec![egui::Event::PointerMoved(far), button(far, egui::PointerButton::Primary, true)]);
+        assert_eq!(frame(&["a", "b"], vec![button(far, egui::PointerButton::Primary, false)]), None);
     }
 
     #[test]

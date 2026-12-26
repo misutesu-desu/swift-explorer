@@ -300,6 +300,7 @@ pub struct App {
     ops: Ops,
     /// Sağ tık menüsüne eklenen Windows menü öğeleri; menü açıkken seçili öğeler için okunur
     shell_menu: shell::ShellMenu,
+    item_menu: Option<ItemMenu>,
     /// Bu karede bir öğe menüsü çizildi
     shell_wanted: bool,
     hidden_shell: Vec<String>,
@@ -470,6 +471,7 @@ impl App {
             split: None,
             focus: 0,
             shell_menu: shell::ShellMenu::new(&ctx),
+            item_menu: None,
             shell_wanted: false,
             hidden_shell: cfg.hidden_shell_items,
             undo: History::default(),

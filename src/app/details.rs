@@ -173,7 +173,7 @@ impl Lines {
 impl App {
     pub(super) fn details_view(&mut self, ui: &mut egui::Ui, part: Option<f32>, actions: &mut Vec<Action>) -> Shown {
         let Look { sort, asc, .. } = self.shown_look();
-        let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, cut_paths, dir_sizes, shell_menu, shell_wanted, hidden_shell, col_widths, .. } = self;
+        let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, cut_paths, dir_sizes, item_menu, col_widths, .. } = self;
         let (show_ext, accent) = (*show_ext, *accent);
         let t = &mut tabs[*active];
         let in_search = t.search.is_some();
@@ -339,9 +339,8 @@ impl App {
                     if e.is_dir {
                         drop_target_p(&painter, &resp, &e.path, accent, actions);
                     }
-                    if !(NATIVE_MENU && resp.secondary_clicked() && resp.ctx.input(|i| i.modifiers.shift)) {
-                        let (p, d) = (e.path.clone(), e.is_dir);
-                        resp.context_menu(|ui| item_menu(ui, &p, d, in_search, shell_menu.items(&p), hidden_shell, shell_wanted, actions));
+                    if resp.secondary_clicked() && !(NATIVE_MENU && resp.ctx.input(|i| i.modifiers.shift)) {
+                        *item_menu = Some(ItemMenu::new(t.id, &e, &resp));
                     }
                 };
                 if grouped {

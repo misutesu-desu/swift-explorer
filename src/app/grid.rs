@@ -40,10 +40,9 @@ impl App {
         let ctx = ui.ctx().clone();
         let px = icon_px(&ctx, size);
 
-        let App { tabs, active, images, renaming, show_ext, accent, clipboard, cut_paths, type_names, .. } = self;
+        let App { tabs, active, images, renaming, show_ext, accent, clipboard, cut_paths, type_names, item_menu, .. } = self;
         let (show_ext, accent) = (*show_ext, *accent);
         let t = &mut tabs[*active];
-        let in_search = t.search.is_some();
         let n = t.view.len();
         let rows = n.div_ceil(cols);
         let cutting = matches!(clipboard, Some((_, true)));
@@ -210,9 +209,8 @@ impl App {
                             }
                             ui.label(crate::i18n::tf("Değiştirme: {}", &[&crate::format::time(e.modified)]));
                         });
-                        if !(NATIVE_MENU && resp.secondary_clicked() && resp.ctx.input(|i| i.modifiers.shift)) {
-                            let (p, d) = (e.path.clone(), e.is_dir);
-                            resp.context_menu(|ui| item_menu(ui, &p, d, in_search, self.shell_menu.items(&p), &self.hidden_shell, &mut self.shell_wanted, actions));
+                        if resp.secondary_clicked() && !(NATIVE_MENU && resp.ctx.input(|i| i.modifiers.shift)) {
+                            *item_menu = Some(ItemMenu::new(t.id, &e, &resp));
                         }
                     }
                 }

@@ -261,7 +261,9 @@ impl App {
 
     pub(super) fn pane(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if !self.tabs[self.active].is_leaving() {
-            return self.pane_content(ui, actions);
+            self.pane_content(ui, actions);
+            self.show_item_menu(ui, actions);
+            return;
         }
         // Ekrandaki liste bir önceki klasörün: çizilir ama ondan gelen eylem, sürükleme ve menü
         // düşer. Üstüne konan katman da basılan düğmenin yeni listede bırakılmasını tıklama saymaz.
@@ -269,6 +271,7 @@ impl App {
         self.pane_content(ui, &mut Vec::new());
         self.shell_wanted = wanted;
         self.marquee = None;
+        self.show_item_menu(ui, &mut Vec::new());
         ui.interact(ui.max_rect(), ui.id().with("leaving"), Sense::click_and_drag());
     }
 
