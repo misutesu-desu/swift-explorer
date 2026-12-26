@@ -185,7 +185,8 @@ pub(super) fn display_name(e: &Entry, show_ext: bool) -> String {
     if show_ext || e.is_dir || e.ext.is_empty() {
         e.name.clone()
     } else {
-        e.name[..e.name.len() - e.ext.len() - 1].to_string()
+        // `ext` küçük harflidir ve İ küçülünce uzar, uzunluğu addan düşülemez
+        e.name[..e.name.rfind('.').unwrap_or(e.name.len())].to_string()
     }
 }
 
@@ -258,4 +259,23 @@ pub(super) fn drop_target_p(painter: &egui::Painter, resp: &egui::Response, targ
         actions.push(Action::DropPaths { paths: p.0.clone(), target: target.to_path_buf(), ctrl, shift });
     }
     hovering
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_extension_may_have_turkish_capitals() {
+        let shown = |name: &str| {
+            let ext = Path::new(name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let e = Entry { name: name.into(), name_lower: name.to_lowercase(), path: name.into(), is_dir: false, size: 0, modified: None, created: None, hidden: false, ext, thumbnail: false, plain_dir: false };
+            display_name(&e, false)
+        };
+        assert_eq!(shown("BELGE.GİF"), "BELGE");
+        assert_eq!(shown("çö.GİF"), "çö");
+        assert_eq!(shown("a.İİ"), "a");
+        assert_eq!(shown("arşiv.tar.gz"), "arşiv.tar");
+        assert_eq!(shown(".gitignore"), ".gitignore");
+    }
 }
