@@ -281,6 +281,8 @@ pub fn serve(_ctx: egui::Context) -> bool {
 
 pub fn park(_hwnd: isize) {}
 
+pub fn taskbar_progress(_hwnd: isize, _progress: Option<(u32, bool)>) {}
+
 pub fn take_parked() -> bool {
     false
 }

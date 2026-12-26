@@ -37,6 +37,37 @@ impl Toast {
     }
 }
 
+/// Görev çubuğunda tek çubukla gösterilen işler. Biten iş listede kalır ki öteki sürerken yüzde
+/// geri düşmesin; hepsi bitince liste boşalır.
+#[derive(Default)]
+pub(super) struct TaskbarJobs {
+    batch: Vec<Arc<Job>>,
+    shown: Option<(u32, bool)>,
+}
+
+impl TaskbarJobs {
+    /// Süren işlere göre yüzde ve hata durumu, son gösterilenden farklıysa
+    fn update(&mut self, running: &[Arc<Job>]) -> Option<Option<(u32, bool)>> {
+        if running.is_empty() {
+            self.batch.clear();
+        }
+        for job in running {
+            if !self.batch.iter().any(|b| Arc::ptr_eq(b, job)) {
+                self.batch.push(job.clone());
+            }
+        }
+        let now = (!self.batch.is_empty()).then(|| {
+            let sum: f64 = self.batch.iter().map(|j| {
+                let (done, total) = (j.done.load(Relaxed), j.total.load(Relaxed));
+                if j.finished.load(Relaxed) { 1.0 } else if total > 0 { (done as f64 / total as f64).min(1.0) } else { 0.0 }
+            }).sum();
+            let failed = self.batch.iter().any(|j| !j.errors.lock().unwrap().is_empty());
+            ((sum / self.batch.len() as f64 * 100.0) as u32, failed)
+        });
+        (std::mem::replace(&mut self.shown, now) != now).then_some(now)
+    }
+}
+
 impl App {
     pub(super) fn push_toast(&mut self, toast: Toast) {
         self.toasts.push(toast);
@@ -64,6 +95,11 @@ impl App {
         self.toasts.retain_mut(|t| t.tick(now, paused));
         if self.toasts.iter().any(|t| t.left.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        if let Some(hwnd) = self.hwnd {
+            if let Some(progress) = self.taskbar.update(&self.jobs) {
+                win::taskbar_progress(hwnd, progress);
+            }
         }
         if self.jobs.is_empty() && self.toasts.is_empty() {
             return;
@@ -188,6 +224,25 @@ mod tests {
 
         let mut error = Toast::new("x".into(), true);
         assert!(error.tick(at(100_000), false));
+    }
+
+    #[test]
+    fn taskbar_shows_all_jobs_until_the_last_one_ends() {
+        let job = || Job::new("x".into(), JobKind::Size);
+        let (a, b) = (job(), job());
+        a.total.store(10, Relaxed);
+        a.done.store(5, Relaxed);
+        let mut bar = TaskbarJobs::default();
+        assert_eq!(bar.update(&[]), None);
+        assert_eq!(bar.update(&[a.clone()]), Some(Some((50, false))));
+        assert_eq!(bar.update(&[a.clone()]), None);
+        assert_eq!(bar.update(&[a.clone(), b.clone()]), Some(Some((25, false))));
+        a.errors.lock().unwrap().push("x".into());
+        a.finish();
+        assert_eq!(bar.update(&[b.clone()]), Some(Some((50, true))));
+        b.finish();
+        assert_eq!(bar.update(&[]), Some(None));
+        assert_eq!(bar.update(&[job()]), Some(Some((0, false))));
     }
 
     #[test]

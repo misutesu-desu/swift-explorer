@@ -39,6 +39,39 @@ pub struct DriveInfo {
     pub total: u64,
 }
 
+/// Görev çubuğu düğmesindeki ilerleme: yüzde ve hata olup olmadığı; `None` çubuğu kaldırır.
+/// Gezgin yanıt vermezse çağrı bekleyebilir, bu yüzden ayrı iş parçacığında yapılır.
+pub fn taskbar_progress(hwnd: isize, progress: Option<(u32, bool)>) {
+    use std::sync::{mpsc, OnceLock};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_ERROR, TBPF_NOPROGRESS, TBPF_NORMAL};
+    static TX: OnceLock<mpsc::Sender<(isize, Option<(u32, bool)>)>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            crate::shell::init_worker_thread();
+            let Ok(bar) = (unsafe { CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) }) else { return };
+            if unsafe { bar.HrInit() }.is_err() {
+                return;
+            }
+            for (hwnd, progress) in rx {
+                let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut _);
+                unsafe {
+                    let _ = match progress {
+                        Some((percent, failed)) => {
+                            let _ = bar.SetProgressValue(hwnd, percent as u64, 100);
+                            bar.SetProgressState(hwnd, if failed { TBPF_ERROR } else { TBPF_NORMAL })
+                        }
+                        None => bar.SetProgressState(hwnd, TBPF_NOPROGRESS),
+                    };
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.send((hwnd, progress));
+}
+
 /// Takılı sürücü harflerinin bit maskesi. USB takılıp çıkarılınca değişir, ucuzdur.
 pub fn drive_mask() -> u64 {
     unsafe { GetLogicalDrives() as u64 }
