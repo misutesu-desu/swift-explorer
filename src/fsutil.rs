@@ -1248,6 +1248,8 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
     let mut written = Vec::new();
     // Taşımada kaynaktan silinecek dosyalar
     let mut copied: Vec<Vec<(PathBuf, u64, Option<SystemTime>)>> = sources.iter().map(|_| Vec::new()).collect();
+    // Taşımada hedefte yeni oluşan dosyalar ve ait oldukları `Source`
+    let mut half: Vec<(usize, PathBuf)> = Vec::new();
     for (t, r) in tasks.into_iter().zip(results) {
         let at = &mut sources[t.source];
         match r {
@@ -1256,6 +1258,9 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
                     at.created.push((t.src.clone(), t.dst.clone()));
                 }
                 if cut {
+                    if t.new {
+                        half.push((t.source, t.dst.clone()));
+                    }
                     copied[t.source].push((t.src, t.len, t.modified));
                 }
                 written.push(t.dst);
@@ -1272,6 +1277,11 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
         }
     }
     if j.cancel.load(Relaxed) {
+        // Taşımada kaynak yerinde duruyor. Yarım kalan kopyası silinmezse iş yeniden denenince
+        // aynı dosyalar iki kez olurdu.
+        for f in half.iter().filter(|(source, _)| sources[*source].failed).map(|(_, f)| f) {
+            let _ = fs::remove_file(f);
+        }
         // Klasörler dosyalardan önce oluşturuldu; sırası gelmeyenler hedefte boş kalmasın
         for d in sources.iter().filter(|s| s.failed).flat_map(|s| s.new_dirs.iter().rev()) {
             let _ = fs::remove_dir(d);
