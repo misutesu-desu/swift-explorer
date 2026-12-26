@@ -41,6 +41,19 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.11.0" date="2026-12-26">
+      <description>
+        <p>Slow drives no longer freeze the window, and Space opens a large preview.</p>
+        <ul>
+          <li>Folders, passwords and the Windows context menu are read in the background. Esc cancels a folder that takes too long.</li>
+          <li>Space previews images, text files and folders. The arrow keys move to the next item.</li>
+          <li>When names clash, each file can be replaced, skipped or kept on its own.</li>
+          <li>Ctrl+Y repeats what Ctrl+Z took back, and Ctrl+Shift+T reopens a closed tab.</li>
+          <li>Each folder remembers its view and sort order, and Details columns can be resized.</li>
+          <li>Fixes cases where moving, replacing or renaming could lose a file.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.10.0" date="2026-11-18">
       <description>
         <p>Set a folder password from its context menu. Swift Explorer asks for the password each time the folder is opened.</p>
