@@ -43,6 +43,7 @@ use crate::win::{self, DriveInfo};
 
 use actions::*;
 use config::*;
+use dialogs::ConflictDialog;
 use file_ops::*;
 use files::*;
 use glyphs::*;
@@ -131,7 +132,7 @@ enum SysTool {
 enum Dialog {
     None,
     ConfirmDelete { paths: Vec<PathBuf> },
-    Conflict { files: Vec<PathBuf>, dest: PathBuf, cut: bool, names: Vec<String> },
+    Conflict(Box<ConflictDialog>),
     Help,
     Palette { query: String, sel: usize },
     /// Windows menü öğelerinden hangilerinin görüneceği: (kimlik, ad)

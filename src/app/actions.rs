@@ -272,8 +272,8 @@ impl App {
                     return;
                 }
                 // Explorer kuralı: aynı sürücüde taşı, farklı sürücüde kopyala; Ctrl kopyala, Shift taşı
-                let cut = if ctrl { false } else if shift { true } else { same_volume(&paths[0], &target) };
-                self.start_transfer(paths, target, cut);
+                let cut = if ctrl { Some(false) } else if shift { Some(true) } else { None };
+                self.check_transfer(paths, target, cut);
             }
             Action::Delete { permanent } => {
                 if self.tab().is_home() {

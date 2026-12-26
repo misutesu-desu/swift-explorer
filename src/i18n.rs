@@ -365,9 +365,7 @@ static TABLE: &[(&str, &str)] = &[
     ("Kalıcı olarak sil", "Delete permanently"),
     ("Dosyaları değiştir veya atla", "Replace or Skip Files"),
     ("Hedef \"{}\" klasöründe aynı adlı {} öğe var:", "The destination \"{}\" has {} item(s) with the same names:"),
-    ("Hedefteki dosyaları değiştir", "Replace the files in the destination"),
     ("Klasörler birleştirilir, aynı adlı dosyaların üzerine yazılır", "Folders are merged, files with the same name are overwritten"),
-    ("Bu dosyaları atla", "Skip these files"),
     ("Aynı adlı öğeler kopyalanmaz", "Items with the same name aren't copied"),
     ("İkisini de sakla", "Keep both"),
     ("Yeni öğeler \"- Kopya\" ekiyle adlandırılır", "New items get a \"- Copy\" suffix"),
@@ -578,6 +576,17 @@ static TABLE: &[(&str, &str)] = &[
     ("Yinelenecek bir işlem yok", "Nothing to redo"),
     ("İşlem yinelendi", "Redone"),
     ("Yinelenemedi: {}", "Couldn't redo: {}"),
+    ("Aynı adlı öğeler aranıyor", "Looking for items with the same name"),
+    ("Hepsi için", "For all"),
+    ("Kaynağı al", "Use source"),
+    ("Hedefi tut", "Keep destination"),
+    ("Yeniyi tut", "Keep newer"),
+    ("Değiştirme tarihi daha yeni olan kalır", "The one modified later is kept"),
+    ("Biri dosya, öbürü klasör olduğu için üzerine yazılamaz", "One is a file and the other is a folder, so it can't be replaced"),
+    ("Şifreyle korunduğu için ayrıntılar gösterilmiyor", "Password-protected, details aren't shown"),
+    ("Kaynak: {}  ·  {}", "Source: {}  ·  {}"),
+    ("Hedef: {}  ·  {}", "Destination: {}  ·  {}"),
+    ("Devam", "Continue"),
 ];
 
 #[cfg(test)]

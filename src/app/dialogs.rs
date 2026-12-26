@@ -1,8 +1,110 @@
 //! Pencereler
 
 use super::*;
+use crate::fsutil::{Clash, Decisions, Side};
+
+/// Hedefte aynı adlı öğeler bulunan bir aktarım
+pub(super) struct ConflictDialog {
+    files: Vec<PathBuf>,
+    dest: PathBuf,
+    cut: bool,
+    items: Vec<Clash>,
+    /// `items` ile aynı sırada
+    choices: Vec<Conflict>,
+}
+
+impl ConflictDialog {
+    pub(super) fn new(files: Vec<PathBuf>, dest: PathBuf, cut: bool, items: Vec<Clash>) -> Self {
+        // Seçim yapmadan devam eden kimse dosya kaybetmesin
+        let choices = vec![Conflict::KeepBoth; items.len()];
+        Self { files, dest, cut, items, choices }
+    }
+
+    fn row(&mut self, ui: &mut egui::Ui, i: usize) {
+        let (clash, choice) = (&self.items[i], &mut self.choices[i]);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.selectable_value(choice, Conflict::KeepBoth, crate::i18n::t("İkisini de sakla"));
+            ui.selectable_value(choice, Conflict::Skip, crate::i18n::t("Hedefi tut"));
+            ui.add_enabled_ui(clash.replaceable, |ui| ui.selectable_value(choice, Conflict::Replace, crate::i18n::t("Kaynağı al")))
+                .response
+                .on_disabled_hover_text(crate::i18n::t("Biri dosya, öbürü klasör olduğu için üzerine yazılamaz"));
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let inner = clash.dst.strip_prefix(&self.dest).ok().filter(|p| !p.as_os_str().is_empty());
+                let name = inner.map_or_else(|| path_label(&clash.dst), |p| p.display().to_string());
+                ui.add(egui::Label::new(RichText::new(name).strong()).truncate()).on_hover_text(clash.dst.display().to_string());
+                let Some((from, to)) = &clash.sides else {
+                    ui.add(egui::Label::new(RichText::new(crate::i18n::t("Şifreyle korunduğu için ayrıntılar gösterilmiyor")).small().weak()).truncate());
+                    return;
+                };
+                let mut line = |key: &str, side: &Side, newer: bool| {
+                    let size = side.size.map_or_else(|| crate::i18n::t("Dosya klasörü").to_string(), crate::format::size);
+                    let text = RichText::new(crate::i18n::tf(key, &[&size, &crate::format::time(side.modified)])).small();
+                    ui.add(egui::Label::new(if newer { text } else { text.weak() }).truncate());
+                };
+                line("Kaynak: {}  ·  {}", from, from.modified > to.modified);
+                line("Hedef: {}  ·  {}", to, to.modified > from.modified);
+            });
+        });
+    }
+}
+
+const CONFLICT_ROW: f32 = 54.0;
 
 impl App {
+    fn conflict_dialog(&mut self, ctx: &egui::Context, c: &mut ConflictDialog) -> bool {
+        let screen = ctx.screen_rect().size();
+        let mut go = false;
+        let resp = egui::Modal::new(egui::Id::new("conflict")).show(ctx, |ui| {
+            ui.set_width((screen.x - 60.0).min(720.0));
+            ui.heading(crate::i18n::t("Dosyaları değiştir veya atla"));
+            ui.add_space(4.0);
+            ui.label(crate::i18n::tf("Hedef \"{}\" klasöründe aynı adlı {} öğe var:", &[&path_label(&c.dest), &c.items.len()]));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(crate::i18n::t("Hepsi için"));
+                for (choice, name, hint) in [
+                    (Conflict::Replace, "Kaynağı al", "Klasörler birleştirilir, aynı adlı dosyaların üzerine yazılır"),
+                    (Conflict::Skip, "Hedefi tut", "Aynı adlı öğeler kopyalanmaz"),
+                    (Conflict::KeepBoth, "İkisini de sakla", "Yeni öğeler \"- Kopya\" ekiyle adlandırılır"),
+                ] {
+                    if ui.button(crate::i18n::t(name)).on_hover_text(crate::i18n::t(hint)).clicked() {
+                        c.choices = c.items.iter().map(|i| i.all(choice)).collect();
+                    }
+                }
+                if ui.button(crate::i18n::t("Yeniyi tut")).on_hover_text(crate::i18n::t("Değiştirme tarihi daha yeni olan kalır")).clicked() {
+                    c.choices = c.items.iter().map(Clash::newer).collect();
+                }
+            });
+            ui.add_space(8.0);
+            egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(6.0).inner_margin(8).show(ui, |ui| {
+                let height = (screen.y - 280.0).clamp(CONFLICT_ROW, 6.0 * CONFLICT_ROW);
+                egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show_rows(ui, CONFLICT_ROW, c.items.len(), |ui, rows| {
+                    for i in rows {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), CONFLICT_ROW), Sense::hover());
+                        c.row(&mut ui.new_child(egui::UiBuilder::new().id_salt(i).max_rect(rect)), i);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ok = ui.add(egui::Button::new(RichText::new(crate::i18n::t("Devam")).color(Color32::WHITE)).fill(self.accent).min_size(egui::vec2(110.0, 30.0)));
+                // Odaktaki düğme Enter'ı kendisi kullanır
+                go = ok.clicked() || ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add(egui::Button::new(crate::i18n::t("İptal")).min_size(egui::vec2(90.0, 30.0))).clicked()
+            })
+            .inner
+        });
+        if go {
+            let each = std::mem::take(&mut c.items).into_iter().map(|i| i.src).zip(c.choices.iter().copied()).collect();
+            let decisions = Decisions { each, other: Conflict::KeepBoth };
+            let job = fsutil::spawn_transfer(std::mem::take(&mut c.files), c.dest.clone(), c.cut, decisions, ctx.clone());
+            self.push_job(job, true);
+            return false;
+        }
+        !(resp.inner || resp.should_close())
+    }
+
     pub(super) fn batch_rename(&mut self, ctx: &egui::Context, items: &[crate::rename::Item], rule: &mut crate::rename::Rule, names: &mut Option<Arc<OnceLock<crate::rename::Names>>>) -> bool {
         use crate::rename::{Case, Problem};
         let names = names.get_or_insert_with(|| {
@@ -157,50 +259,7 @@ impl App {
                     keep = false;
                 }
             }
-            Dialog::Conflict { files, dest, cut, names } => {
-                let mut choice: Option<Option<Conflict>> = None;
-                let resp = egui::Modal::new(egui::Id::new("conflict")).show(ctx, |ui| {
-                    ui.set_width(480.0);
-                    ui.heading(if *cut { crate::i18n::t("Dosyaları değiştir veya atla") } else { crate::i18n::t("Dosyaları değiştir veya atla") });
-                    ui.add_space(4.0);
-                    ui.label(crate::i18n::tf("Hedef \"{}\" klasöründe aynı adlı {} öğe var:", &[&path_label(dest), &names.len()]));
-                    for n in names.iter().take(5) {
-                        ui.label(RichText::new(format!("•  {n}")).weak());
-                    }
-                    if names.len() > 5 {
-                        ui.label(RichText::new(crate::i18n::tf("… ve {} öğe daha", &[&(names.len() - 5)])).weak());
-                    }
-                    ui.add_space(10.0);
-                    let big = |ui: &mut egui::Ui, icon: &str, title: &str, sub: &str| {
-                        ui.add_sized([ui.available_width(), 46.0], egui::Button::new(icon_label(ui, icon, None, &format!("{title}\n{sub}")))).clicked()
-                    };
-                    if big(ui, "✔", crate::i18n::t("Hedefteki dosyaları değiştir"), crate::i18n::t("Klasörler birleştirilir, aynı adlı dosyaların üzerine yazılır")) {
-                        choice = Some(Some(Conflict::Replace));
-                    }
-                    if big(ui, "↷", crate::i18n::t("Bu dosyaları atla"), crate::i18n::t("Aynı adlı öğeler kopyalanmaz")) {
-                        choice = Some(Some(Conflict::Skip));
-                    }
-                    if big(ui, "⧉", crate::i18n::t("İkisini de sakla"), crate::i18n::t("Yeni öğeler \"- Kopya\" ekiyle adlandırılır")) {
-                        choice = Some(Some(Conflict::KeepBoth));
-                    }
-                    ui.add_space(6.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(crate::i18n::t("İptal")).clicked() {
-                            choice = Some(None);
-                        }
-                    });
-                });
-                if resp.should_close() {
-                    choice = Some(None);
-                }
-                if let Some(c) = choice {
-                    keep = false;
-                    if let Some(c) = c {
-                        let j = fsutil::spawn_transfer(std::mem::take(files), dest.clone(), *cut, c, ctx.clone());
-                        self.push_job(j, true);
-                    }
-                }
-            }
+            Dialog::Conflict(c) => keep = self.conflict_dialog(ctx, c),
             #[cfg(not(windows))]
             Dialog::Properties(pr) => {
                 let images = &mut self.images;

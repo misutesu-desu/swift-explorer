@@ -17,6 +17,8 @@ pub(super) struct Ops {
     steps: Vec<(usize, Step)>,
     /// Öncekiler bitmeden istenen geri alma (`false`) ve yinelemeler (`true`)
     queue: VecDeque<bool>,
+    /// Başka bir pencere açıkken bulunan çakışmalar sırasını bekler
+    conflicts: VecDeque<ConflictDialog>,
 }
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
@@ -26,7 +28,7 @@ impl Ops {
         let (worker, work) = channel::<Box<dyn FnOnce() + Send>>();
         std::thread::spawn(move || work.into_iter().for_each(|f| f()));
         let (done_tx, done_rx) = channel();
-        Ops { worker, done_tx, done_rx, running: 0, steps: Vec::new(), queue: VecDeque::new() }
+        Ops { worker, done_tx, done_rx, running: 0, steps: Vec::new(), queue: VecDeque::new(), conflicts: VecDeque::new() }
     }
 }
 
@@ -102,18 +104,38 @@ pub(super) fn same_volume(a: &Path, b: &Path) -> bool {
 }
 
 impl App {
-    /// Yapıştırma/bırakma: çakışma varsa sor, yoksa başlat.
     pub(super) fn start_transfer(&mut self, files: Vec<PathBuf>, dest: PathBuf, cut: bool) {
-        if dest.as_os_str().is_empty() {
+        self.check_transfer(files, dest, Some(cut));
+    }
+
+    /// Yapıştırma/bırakma: çakışma varsa sor, yoksa başlat. Çakışmalar arka planda aranır.
+    /// `cut` yoksa aynı sürücüde taşınır, farklı sürücüde kopyalanır.
+    pub(super) fn check_transfer(&mut self, files: Vec<PathBuf>, dest: PathBuf, cut: Option<bool>) {
+        if dest.as_os_str().is_empty() || files.is_empty() {
             return;
         }
-        let names = fsutil::conflicts(&files, &dest);
-        if names.is_empty() {
-            let ctx = self.ctx.clone();
-            self.push_job(fsutil::spawn_transfer(files, dest, cut, Conflict::KeepBoth, ctx), true);
-        } else {
-            self.dialog = Dialog::Conflict { files, dest, cut, names };
-        }
+        let granted: Vec<FolderLock> = self.tabs.iter().flat_map(|t| t.folder_access.iter().cloned()).collect();
+        let job = Job::new(crate::i18n::t("Aynı adlı öğeler aranıyor").into(), JobKind::Size);
+        self.push_job(job.clone(), false);
+        // Aktarım başlayana dek iş sürüyor sayılsın, süreç arada güncelleme için kapanmasın
+        let (tx, ctx, busy) = (self.ops.done_tx.clone(), self.ctx.clone(), fsutil::Running::start());
+        std::thread::spawn(move || {
+            let cut = cut.unwrap_or_else(|| same_volume(&files[0], &dest));
+            let items = fsutil::conflicts(&files, &dest, &granted, &job.cancel);
+            if !job.cancel.load(Relaxed) {
+                let _ = tx.send(Box::new(move |app| {
+                    if items.is_empty() {
+                        let job = fsutil::spawn_transfer(files, dest, cut, Conflict::KeepBoth, app.ctx.clone());
+                        app.push_job(job, true);
+                    } else {
+                        app.ops.conflicts.push_back(ConflictDialog::new(files, dest, cut, items));
+                    }
+                    drop(busy);
+                }));
+            }
+            job.finish();
+            ctx.request_repaint();
+        });
     }
 
     /// Kilidi kalkan öğeleri ilk hangi iş için seçildilerse onunla yeniden dener
@@ -153,6 +175,11 @@ impl App {
     pub(super) fn poll_ops(&mut self) {
         while let Ok(done) = self.ops.done_rx.try_recv() {
             done(self);
+        }
+        if matches!(self.dialog, Dialog::None) {
+            if let Some(c) = self.ops.conflicts.pop_front() {
+                self.dialog = Dialog::Conflict(Box::new(c));
+            }
         }
         if !self.history_busy() {
             if let Some(redo) = self.ops.queue.pop_front() {

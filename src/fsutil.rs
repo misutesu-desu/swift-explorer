@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::folder_lock::FolderLock;
+
 const ATTR_READONLY: u32 = 0x1;
 const ATTR_HIDDEN: u32 = 0x2;
 const ATTR_SYSTEM: u32 = 0x4;
@@ -1189,14 +1191,92 @@ fn dest_of(target: &Path) -> PathBuf {
     target.parent().unwrap_or(target).to_path_buf()
 }
 
-/// Hedef klasörde aynı adı taşıyan öğeler (aynı klasöre yapıştırma hariç)
-pub fn conflicts(srcs: &[PathBuf], dest: &Path) -> Vec<String> {
-    srcs.iter()
-        .filter(|s| s.parent() != Some(dest))
-        .filter_map(|s| s.file_name())
-        .filter(|n| dest.join(n).exists())
-        .map(|n| n.to_string_lossy().into_owned())
-        .collect()
+/// Çakışan öğenin bir tarafı
+pub struct Side {
+    /// Klasörde yok
+    pub size: Option<u64>,
+    pub modified: Option<SystemTime>,
+}
+
+/// Hedefte karşılığı olan bir öğe
+pub struct Clash {
+    /// `Decisions::each` anahtarı
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    /// Biri dosya öbürü klasörse üzerine yazılamaz
+    pub replaceable: bool,
+    /// Kaynak ve hedef. Şifresi sorulmamış bir klasördeyse `None`: içeriği hakkında bilgi verilmez,
+    /// karar o klasördeki bütün çakışmalar için geçerlidir.
+    pub sides: Option<(Side, Side)>,
+}
+
+impl Clash {
+    /// Toplu seçimin bu öğedeki karşılığı
+    pub fn all(&self, choice: Conflict) -> Conflict {
+        match choice {
+            Conflict::Replace if !self.replaceable => Conflict::KeepBoth,
+            c => c,
+        }
+    }
+
+    /// Yeni olan kalır, tarihler eşitse hedefe dokunulmaz. Karşılaştırılamıyorsa ikisi de kalır.
+    pub fn newer(&self) -> Conflict {
+        let Some((Some(from), Some(to))) = self.sides.as_ref().map(|(from, to)| (from.modified, to.modified)) else { return Conflict::KeepBoth };
+        if !self.replaceable {
+            Conflict::KeepBoth
+        } else if from > to {
+            Conflict::Replace
+        } else {
+            Conflict::Skip
+        }
+    }
+}
+
+/// Hedefte aynı adı taşıyan öğeler (aynı klasöre yapıştırma hariç). İki tarafı da klasör olanlar
+/// birleştirileceği için kendileri değil içlerindeki çakışmalar listelenir.
+/// `granted`: şifresi girilmiş klasörler.
+pub fn conflicts(srcs: &[PathBuf], dest: &Path, granted: &[FolderLock], cancel: &AtomicBool) -> Vec<Clash> {
+    let hidden = |p: &Path| !crate::folder_lock::required(p).is_ok_and(|locks| locks.iter().all(|l| granted.contains(l)));
+    if !dest.exists() {
+        return Vec::new();
+    }
+    if hidden(dest) {
+        return vec![Clash { src: dest.to_path_buf(), dst: dest.to_path_buf(), replaceable: true, sides: None }];
+    }
+    let mut out = Vec::new();
+    let mut parents: HashMap<&Path, (bool, bool)> = HashMap::new();
+    for s in srcs {
+        let (Some(parent), Some(name)) = (s.parent(), s.file_name()) else { continue };
+        let (same_dir, closed) = *parents.entry(parent).or_insert_with(|| (parent == dest || crate::win::same_file(parent, dest), hidden(parent)));
+        if !same_dir {
+            find_clashes(s, dest.join(name), closed, &hidden, cancel, &mut out);
+        }
+    }
+    out
+}
+
+fn find_clashes(src: &Path, dst: PathBuf, closed: bool, hidden: &dyn Fn(&Path) -> bool, cancel: &AtomicBool, out: &mut Vec<Clash>) {
+    if cancel.load(Relaxed) {
+        return;
+    }
+    let (Ok(to), Ok(from)) = (fs::metadata(&dst), fs::symlink_metadata(src)) else { return };
+    let attrs = attributes(src, &from);
+    let is_dir = attrs & ATTR_DIR != 0;
+    // Klasör bağlantıları kopyalanmaz
+    if is_dir && attrs & ATTR_REPARSE != 0 || crate::folder_lock::is_marker(src) || crate::win::same_file(src, &dst) {
+        return;
+    }
+    // Üst klasörün şifresi girilmiş olsa da öğenin kendi şifresi olabilir, bağlantı da şifreli bir yeri gösterebilir
+    let own = |p: &Path, dir: bool| (dir && crate::folder_lock::has_marker(p) || !fs::symlink_metadata(p).is_ok_and(|m| !m.is_symlink())) && hidden(p);
+    let closed = closed || own(src, is_dir) || own(&dst, to.is_dir());
+    if is_dir && to.is_dir() && !closed {
+        for de in fs::read_dir(src).into_iter().flatten().flatten() {
+            find_clashes(&de.path(), dst.join(de.file_name()), false, hidden, cancel, out);
+        }
+        return;
+    }
+    let side = |m: &fs::Metadata| Side { size: (!m.is_dir()).then(|| m.len()), modified: m.modified().ok() };
+    out.push(Clash { src: src.to_path_buf(), replaceable: is_dir == to.is_dir(), sides: (!closed).then(|| (side(&from), side(&to))), dst });
 }
 
 /// Geri dönüşüm kutusundaki en son silinmiş kopyaları geri yükler.
@@ -1714,6 +1794,76 @@ mod tests {
         };
         moves(&pair.1, &pair.0);
         moves(&pair.0, &pair.1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn conflicts_list_files_inside_merged_folders() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-clash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, dest) = (root.join("from/project"), root.join("to"));
+        let out = dest.join("project");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(out.join("sub")).unwrap();
+        fs::create_dir_all(out.join("mixed")).unwrap();
+        for f in ["sub/deep", "free", "mixed"] {
+            fs::write(src.join(f), b"source").unwrap();
+        }
+        fs::write(out.join("sub/deep"), b"old").unwrap();
+        let never = AtomicBool::new(false);
+        let mut found = conflicts(&[src.clone()], &dest, &[], &never);
+        found.sort_by(|a, b| a.src.cmp(&b.src));
+        assert_eq!(found.iter().map(|c| c.src.clone()).collect::<Vec<_>>(), [src.join("mixed"), src.join("sub/deep")]);
+        assert!(!found[0].replaceable);
+        assert_eq!(found[0].all(Conflict::Replace), Conflict::KeepBoth);
+        let (from, to) = found[1].sides.as_ref().unwrap();
+        assert_eq!((from.size, to.size), (Some(6), Some(3)));
+        assert!(conflicts(&[src.clone()], &root.join("from"), &[], &never).is_empty());
+
+        // Şifresi girilmemiş klasörün içindeki adlar listelenmez
+        crate::folder_lock::create(&out, "folder password").unwrap();
+        let locked = conflicts(&[src.clone()], &dest, &[], &never);
+        assert_eq!(locked.iter().map(|c| &c.dst).collect::<Vec<_>>(), [&out]);
+        assert!(locked[0].sides.is_none());
+        let inside = conflicts(&[src.join("sub")], &out, &[], &never);
+        assert_eq!(inside.iter().map(|c| &c.dst).collect::<Vec<_>>(), [&out]);
+        let granted = crate::folder_lock::required(&out).unwrap();
+        assert_eq!(conflicts(&[src], &dest, &granted, &never).len(), 2);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn newer_keeps_the_later_file_and_never_guesses() {
+        let at = |s: u64| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+        let clash = |from, to, replaceable| Clash {
+            src: PathBuf::new(),
+            dst: PathBuf::new(),
+            replaceable,
+            sides: Some((Side { size: Some(1), modified: from }, Side { size: Some(1), modified: to })),
+        };
+        assert_eq!(clash(at(2), at(1), true).newer(), Conflict::Replace);
+        assert_eq!(clash(at(1), at(2), true).newer(), Conflict::Skip);
+        assert_eq!(clash(at(1), at(1), true).newer(), Conflict::Skip);
+        assert_eq!(clash(None, at(1), true).newer(), Conflict::KeepBoth);
+        assert_eq!(clash(at(2), at(1), false).newer(), Conflict::KeepBoth);
+        assert_eq!(Clash { sides: None, ..clash(None, None, true) }.newer(), Conflict::KeepBoth);
+    }
+
+    #[test]
+    fn a_folder_password_is_not_replaced_by_the_one_being_copied() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-marker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, dest) = (root.join("from/project"), root.join("to"));
+        let out = dest.join("project");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        crate::folder_lock::create(&src, "known").unwrap();
+        crate::folder_lock::create(&out, "secret").unwrap();
+        let job = run(vec![src.clone()], dest, true);
+        assert!(job.errors.lock().unwrap().is_empty());
+        assert!(!src.exists());
+        let lock = crate::folder_lock::own_lock(&out).unwrap().unwrap();
+        assert!(lock.verify("secret").unwrap());
         fs::remove_dir_all(&root).unwrap();
     }
 
