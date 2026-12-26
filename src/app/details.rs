@@ -3,22 +3,43 @@
 use super::*;
 
 /// Ayrıntılar görünümünde bir satır: grup başlığı ya da `view` içindeki öğe
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Line {
     Head(usize),
     Item(usize),
 }
 
+/// Satır sırası ile öğeler arasındaki eşleme. Yüz binlerce satırlık bir liste her karede kurulmaz.
+pub(super) struct Lines {
+    /// Her grubun başlık satırı, ilk öğesi ve öğe sayısı
+    groups: Vec<(usize, usize, usize)>,
+    pub(super) len: usize,
+}
+
+impl Lines {
+    pub(super) fn new(items: usize, groups: impl Iterator<Item = (usize, usize)>) -> Lines {
+        let groups: Vec<_> = groups.enumerate().map(|(gi, (start, len))| (start + gi, start, len)).collect();
+        Lines { len: items + groups.len(), groups }
+    }
+
+    pub(super) fn at(&self, line: usize) -> Line {
+        let Some(gi) = self.groups.partition_point(|g| g.0 <= line).checked_sub(1) else { return Line::Item(line) };
+        let (head, start, _) = self.groups[gi];
+        if head == line { Line::Head(gi) } else { Line::Item(start + line - head - 1) }
+    }
+
+    pub(super) fn of_item(&self, row: usize) -> usize {
+        self.groups.iter().find(|g| g.1 <= row && row < g.1 + g.2).map_or(row, |g| g.0 + 1 + row - g.1)
+    }
+}
+
 impl App {
     pub(super) fn details_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, dir_sizes, sort, asc, item_rects, shell_menu, shell_wanted, hidden_shell, .. } = self;
+        let App { tabs, active, images, renaming, type_names, show_ext, accent, clipboard, cut_paths, dir_sizes, sort, asc, item_rects, shell_menu, shell_wanted, hidden_shell, .. } = self;
         let (sort, asc, show_ext, accent) = (*sort, *asc, *show_ext, *accent);
         let t = &mut tabs[*active];
         let in_search = t.search.is_some();
-        let dir_sizes = dir_sizes.lock().unwrap().clone();
-        let cut_set: std::collections::HashSet<PathBuf> = match clipboard {
-            Some((v, true)) => v.iter().cloned().collect(),
-            _ => Default::default(),
-        };
+        let cutting = matches!(clipboard, Some((_, true)));
         let mut commit: Option<(PathBuf, String)> = None;
         let mut cancel_rename = false;
         let focus_line = pal_of(ui).line;
@@ -49,21 +70,10 @@ impl App {
         }
         table = table.column(Column::exact(w_size).clip(true));
         // Satırlar: grup başlıkları + öğeler (gruplama yoksa yalnızca öğeler)
-        let lines: Vec<Line> = if t.groups.is_empty() {
-            (0..t.view.len()).map(Line::Item).collect()
-        } else {
-            let mut v = Vec::with_capacity(t.view.len() + t.groups.len());
-            for (gi, g) in t.groups.iter().enumerate() {
-                v.push(Line::Head(gi));
-                v.extend((g.start..g.start + g.len).map(Line::Item));
-            }
-            v
-        };
+        let lines = Lines::new(t.view.len(), t.groups.iter().map(|g| (g.start, g.len)));
         if t.scroll_to_cursor {
             if let Some(r) = t.cursor_row() {
-                if let Some(li) = lines.iter().position(|l| matches!(l, Line::Item(x) if *x == r)) {
-                    table = table.scroll_to_row(li, None);
-                }
+                table = table.scroll_to_row(lines.of_item(r), None);
             }
             t.scroll_to_cursor = false;
         }
@@ -99,9 +109,9 @@ impl App {
             .body(|mut body| {
                 let weak = body.ui_mut().visuals().weak_text_color();
                 let painter = body.ui_mut().painter().clone();
-                let heights: Vec<f32> = lines.iter().map(|l| if matches!(l, Line::Head(_)) { 34.0 } else { row_h }).collect();
-                body.heterogeneous_rows(heights.into_iter(), |mut row| {
-                    let r = match lines[row.index()] {
+                let grouped = !t.groups.is_empty();
+                let draw = |mut row: egui_extras::TableRow<'_, '_>| {
+                    let r = match lines.at(row.index()) {
                         Line::Head(gi) => {
                             let g = &t.groups[gi];
                             row.col(|ui| {
@@ -118,7 +128,7 @@ impl App {
                     let e = t.entries[idx].clone();
                     let selected = t.selection.contains(&idx);
                     row.set_selected(selected);
-                    let dim = e.hidden || cut_set.contains(&e.path);
+                    let dim = e.hidden || cutting && cut_paths.contains(&e.path);
                     let txt = |s: String| {
                         let rt = RichText::new(s);
                         if dim { rt.color(weak) } else { rt }
@@ -174,7 +184,7 @@ impl App {
                     }
                     row.col(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let s = if e.is_dir { dir_sizes.get(&e.path).map(|s| crate::format::size(*s)).unwrap_or_default() } else { crate::format::size(e.size) };
+                            let s = if e.is_dir { dir_sizes.lock().unwrap().get(&e.path).map(|s| crate::format::size(*s)).unwrap_or_default() } else { crate::format::size(e.size) };
                             ui.label(RichText::new(s).color(weak));
                         });
                     });
@@ -192,7 +202,12 @@ impl App {
                         let (p, d) = (e.path.clone(), e.is_dir);
                         resp.context_menu(|ui| item_menu(ui, &p, d, in_search, shell_menu.items(&p), hidden_shell, shell_wanted, actions));
                     }
-                });
+                };
+                if grouped {
+                    body.heterogeneous_rows((0..lines.len).map(|l| if matches!(lines.at(l), Line::Head(_)) { 34.0 } else { row_h }), draw);
+                } else {
+                    body.rows(row_h, lines.len, draw);
+                }
             });
 
         if let Some(label) = toggle_group {
@@ -207,6 +222,25 @@ impl App {
         if let Some((p, text)) = commit {
             *renaming = None;
             self.commit_rename(p, text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_map_rows_around_group_headers() {
+        let plain = Lines::new(3, std::iter::empty());
+        assert_eq!((plain.len, plain.at(2), plain.of_item(2)), (3, Line::Item(2), 2));
+
+        // İkinci grup kapalı
+        let l = Lines::new(5, [(0, 2), (2, 0), (2, 3)].into_iter());
+        let all: Vec<Line> = (0..l.len).map(|i| l.at(i)).collect();
+        assert_eq!(all, [Line::Head(0), Line::Item(0), Line::Item(1), Line::Head(1), Line::Head(2), Line::Item(2), Line::Item(3), Line::Item(4)]);
+        for r in 0..5 {
+            assert_eq!(l.at(l.of_item(r)), Line::Item(r));
         }
     }
 }

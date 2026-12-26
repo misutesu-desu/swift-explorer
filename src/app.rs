@@ -270,6 +270,8 @@ pub struct App {
     drives: Arc<Mutex<Vec<DriveInfo>>>,
     drives_refreshed: Instant,
     clipboard: Option<(Vec<PathBuf>, bool)>,
+    /// Kesilen yollar; pano kesme durumundayken geçerlidir
+    cut_paths: std::collections::HashSet<PathBuf>,
     jobs: Vec<Arc<Job>>,
     dir_sizes: Arc<Mutex<HashMap<PathBuf, u64>>>,
     dialog: Dialog,
@@ -439,6 +441,7 @@ impl App {
             drives: Arc::new(Mutex::new(vec![])),
             drives_refreshed: Instant::now(),
             clipboard: None,
+            cut_paths: Default::default(),
             jobs: vec![],
             dir_sizes: Arc::new(Mutex::new(HashMap::new())),
             dialog: Dialog::None,

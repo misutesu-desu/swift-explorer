@@ -203,6 +203,7 @@ impl App {
                 #[cfg(not(windows))]
                 self.ctx.copy_text(win::files_as_text(&paths));
                 let n = paths.len();
+                self.cut_paths = if cut { paths.iter().cloned().collect() } else { Default::default() };
                 self.clipboard = Some((paths, cut));
                 self.toast(crate::i18n::tf("{} öğe {} — yapıştırmak için Ctrl+V", &[&n, &if cut { crate::i18n::t("kesildi") } else { crate::i18n::t("kopyalandı") }]), false);
             }

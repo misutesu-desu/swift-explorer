@@ -21,16 +21,13 @@ impl App {
         let ctx = ui.ctx().clone();
         let px = icon_px(&ctx, size);
 
-        let App { tabs, active, images, renaming, show_ext, accent, clipboard, item_rects, grid_scroll, type_names, .. } = self;
+        let App { tabs, active, images, renaming, show_ext, accent, clipboard, cut_paths, item_rects, grid_scroll, type_names, .. } = self;
         let (show_ext, accent) = (*show_ext, *accent);
         let t = &mut tabs[*active];
         let in_search = t.search.is_some();
         let n = t.view.len();
         let rows = n.div_ceil(cols);
-        let cut_set: std::collections::HashSet<PathBuf> = match clipboard {
-            Some((v, true)) => v.iter().cloned().collect(),
-            _ => Default::default(),
-        };
+        let cutting = matches!(clipboard, Some((_, true)));
         let mut commit: Option<(PathBuf, String)> = None;
         let mut cancel_rename = false;
 
@@ -118,7 +115,7 @@ impl App {
                         let img_rect = Rect::from_min_size(rect.min + egui::vec2((tile_w - size) / 2.0, 8.0), Vec2::splat(size));
                         let thumb = e.thumbnail;
                         let (key, icon_only) = if thumb { (format!("t{px}:{}", e.path.display()), false) } else { (icon_key(&e.path, e.is_dir, &e.ext, px, e.plain_dir), true) };
-                        let dim = e.hidden || cut_set.contains(&e.path);
+                        let dim = e.hidden || cutting && cut_paths.contains(&e.path);
                         let tint = if dim { Color32::from_white_alpha(130) } else { Color32::WHITE };
                         match images.get(&key, &e.path, px, icon_only) {
                             Img::Ready(tex) => {
