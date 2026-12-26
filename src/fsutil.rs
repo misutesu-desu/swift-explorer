@@ -732,56 +732,74 @@ fn tree_size(p: &Path, cancel: &AtomicBool) -> u64 {
     }
 }
 
-/// `written`: diske indirilecek dosyalar, bkz. `sync_to_disk`
-fn copy_tree(src: &Path, dst: &Path, job: &Job, written: &mut Vec<PathBuf>) -> io::Result<()> {
+/// `written`: diske indirilecek dosyalar, bkz. `sync_to_disk`. `created`: hedefte önceden olmayan
+/// en üst öğeler, geri alma yalnızca bunlara dokunur; `None` ise üst klasörün kendisi yenidir.
+/// Dönen `false` bir şeyin kopyalanamadığını söyler: taşımada kaynak o zaman silinmez.
+fn copy_tree(src: &Path, dst: &Path, job: &Job, written: &mut Vec<PathBuf>, mut created: Option<&mut Vec<(PathBuf, PathBuf)>>) -> io::Result<bool> {
     job.interrupted()?;
     let md = fs::symlink_metadata(src)?;
     let attrs = attributes(src, &md);
+    let new = !dst.exists();
     if attrs & ATTR_DIR != 0 {
         if attrs & ATTR_REPARSE != 0 {
-            return Ok(()); // bağlantı noktalarını izleme: sonsuz döngü riski
+            // Bağlantı noktalarını izleme: sonsuz döngü riski
+            if job.cut {
+                job.err(crate::i18n::tf("{}: bağlantı taşınmadı, kaynakta bırakıldı", &[&src.display()]));
+            }
+            return Ok(false);
         }
         fs::create_dir_all(dst)?;
+        if new {
+            if let Some(c) = created.take() {
+                c.push((src.to_path_buf(), dst.to_path_buf()));
+            }
+        }
+        let mut complete = true;
         for de in fs::read_dir(src)? {
             let de = de?;
-            if let Err(e) = copy_tree(&de.path(), &dst.join(de.file_name()), job, written) {
-                if e.kind() == io::ErrorKind::Interrupted {
-                    return Err(e);
+            match copy_tree(&de.path(), &dst.join(de.file_name()), job, written, created.as_deref_mut()) {
+                Ok(c) => complete &= c,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+                Err(e) => {
+                    job.err(format!("{}: {e}", de.path().display()));
+                    complete = false;
                 }
-                job.err(format!("{}: {e}", de.path().display()));
             }
         }
-    } else {
-        *job.current.lock().unwrap() = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let len = md.len();
-        if len < 32 * 1024 * 1024 {
-            fs::copy(src, dst)?; // CopyFileExW: küçük dosyalar için en hızlısı
-            job.done.fetch_add(len, Relaxed);
-        } else {
-            let mut r = fs::File::open(src)?;
-            let mut w = fs::File::create(dst)?;
-            let mut buf = vec![0u8; 4 * 1024 * 1024];
-            loop {
-                if job.cancel.load(Relaxed) {
-                    drop(w);
-                    let _ = fs::remove_file(dst);
-                    return job.interrupted();
-                }
-                let n = r.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                w.write_all(&buf[..n])?;
-                job.done.fetch_add(n as u64, Relaxed);
-            }
-            if let Ok(t) = md.modified() {
-                let _ = w.set_modified(t);
-            }
-        }
-        job.files.fetch_add(1, Relaxed);
-        written.push(dst.to_path_buf());
+        return Ok(complete);
     }
-    Ok(())
+    *job.current.lock().unwrap() = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let len = md.len();
+    if len < 32 * 1024 * 1024 {
+        fs::copy(src, dst)?; // CopyFileExW: küçük dosyalar için en hızlısı
+        job.done.fetch_add(len, Relaxed);
+    } else {
+        let mut r = fs::File::open(src)?;
+        let mut w = fs::File::create(dst)?;
+        let mut buf = vec![0u8; 4 * 1024 * 1024];
+        loop {
+            if let Err(e) = job.interrupted() {
+                drop(w);
+                let _ = fs::remove_file(dst);
+                return Err(e);
+            }
+            let n = r.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            w.write_all(&buf[..n])?;
+            job.done.fetch_add(n as u64, Relaxed);
+        }
+        if let Ok(t) = md.modified() {
+            let _ = w.set_modified(t);
+        }
+    }
+    job.files.fetch_add(1, Relaxed);
+    written.push(dst.to_path_buf());
+    if let (true, Some(c)) = (new, created) {
+        c.push((src.to_path_buf(), dst.to_path_buf()));
+    }
+    Ok(true)
 }
 
 /// Yazılanları işletim sisteminin önbelleğinden diske indirir, terminaldeki `sync` gibi.
@@ -875,8 +893,9 @@ pub fn spawn_transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool, conflict: Co
         let mut copied = Vec::new();
         let mut checks = 0;
         for (s, target) in remaining {
-            match copy_tree(&s, &target, &j, &mut written) {
-                Ok(()) => copied.push((s, target)),
+            let mut created = Vec::new();
+            match copy_tree(&s, &target, &j, &mut written, Some(&mut created)) {
+                Ok(complete) => copied.push((s, created, complete)),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
                 Err(e) => j.path_err(&s, Retry::Transfer { dest: dest.clone(), cut }, format!("{}: {e}", s.display()), &mut checks),
             }
@@ -888,10 +907,10 @@ pub fn spawn_transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool, conflict: Co
         for e in sync_errors {
             j.err(e);
         }
-        for (s, target) in copied {
+        for (s, created, complete) in copied {
             if cut {
-                // Kaynak ancak kopyası diske yazıldıktan sonra silinir
-                if !synced {
+                // Kaynak ancak tamamı kopyalanıp diske yazıldıktan sonra silinir
+                if !synced || !complete {
                     continue;
                 }
                 let r = if s.is_dir() { fs::remove_dir_all(&s) } else { fs::remove_file(&s) };
@@ -899,7 +918,7 @@ pub fn spawn_transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool, conflict: Co
                     j.path_err(&s, Retry::RemoveSource, format!("{}: {e}", s.display()), &mut checks);
                 }
             }
-            j.pairs.lock().unwrap().push((s, target));
+            j.pairs.lock().unwrap().extend(created);
         }
         j.finish();
         ctx.request_repaint();
@@ -1283,6 +1302,49 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
     }
+    fn transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool) -> Arc<Job> {
+        let job = spawn_transfer(srcs, dest, cut, Conflict::Replace, egui::Context::default());
+        while !job.finished.load(Relaxed) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        job
+    }
+
+    #[test]
+    fn move_keeps_the_source_when_a_file_cannot_be_copied() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-move-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, dest) = (root.join("from/project"), root.join("to"));
+        fs::create_dir_all(&src).unwrap();
+        // Hedefte aynı adda klasör duruyor: dosya üzerine yazılamaz
+        fs::create_dir_all(dest.join("project/report.txt")).unwrap();
+        fs::write(src.join("report.txt"), b"new").unwrap();
+        fs::write(src.join("other.txt"), b"other").unwrap();
+        let job = transfer(vec![src.clone()], dest.clone(), true);
+        assert!(!job.errors.lock().unwrap().is_empty());
+        assert_eq!(fs::read(src.join("report.txt")).unwrap(), b"new");
+        assert!(src.join("other.txt").exists());
+        assert!(job.pairs.lock().unwrap().is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn merging_records_only_items_the_destination_did_not_have() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-merge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, dest) = (root.join("from/project"), root.join("to"));
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(dest.join("project")).unwrap();
+        fs::write(dest.join("project/old.txt"), b"old").unwrap();
+        fs::write(src.join("new.txt"), b"new").unwrap();
+        fs::write(src.join("sub/deep.txt"), b"deep").unwrap();
+        let job = transfer(vec![src], dest.clone(), false);
+        let mut made: Vec<PathBuf> = job.pairs.lock().unwrap().iter().map(|(_, d)| d.clone()).collect();
+        made.sort();
+        assert_eq!(made, [dest.join("project/new.txt"), dest.join("project/sub")]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn git_branch_reads_head() {
         let root = std::env::temp_dir().join(format!("swift-explorer-git-{}", std::process::id()));

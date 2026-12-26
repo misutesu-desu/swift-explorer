@@ -274,6 +274,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Kopyalanıyor", "正在复制"),
     ("{}: {} öğe → {}", "{}：{} 个项目 → {}"),
     ("{}: klasör kendi içine kopyalanamaz", "{}：不能将文件夹复制到其自身中"),
+    ("{}: bağlantı taşınmadı, kaynakta bırakıldı", "{}：链接未移动，仍保留在源文件夹中"),
     ("Geri dönüşüm kutusunda bulunamadı", "在回收站中找不到"),
     ("Kalıcı siliniyor", "正在永久删除"),
     ("Geri dönüşüm kutusuna", "移到回收站"),

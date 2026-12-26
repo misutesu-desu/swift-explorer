@@ -274,6 +274,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Kopyalanıyor", "Copiando"),
     ("{}: {} öğe → {}", "{}: {} elementos → {}"),
     ("{}: klasör kendi içine kopyalanamaz", "{}: una carpeta no se puede copiar dentro de sí misma"),
+    ("{}: bağlantı taşınmadı, kaynakta bırakıldı", "{}: el vínculo no se movió y sigue en la carpeta de origen"),
     ("Geri dönüşüm kutusunda bulunamadı", "No se encontró en la Papelera de reciclaje"),
     ("Kalıcı siliniyor", "Eliminando permanentemente"),
     ("Geri dönüşüm kutusuna", "A la Papelera de reciclaje"),

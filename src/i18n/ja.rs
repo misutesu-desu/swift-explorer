@@ -274,6 +274,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Kopyalanıyor", "コピーしています"),
     ("{}: {} öğe → {}", "{}: {} 個の項目 → {}"),
     ("{}: klasör kendi içine kopyalanamaz", "{}: フォルダーをそれ自体の中にコピーすることはできません"),
+    ("{}: bağlantı taşınmadı, kaynakta bırakıldı", "{}: リンクは移動されず、元のフォルダーに残っています"),
     ("Geri dönüşüm kutusunda bulunamadı", "ごみ箱に見つかりません"),
     ("Kalıcı siliniyor", "完全に削除しています"),
     ("Geri dönüşüm kutusuna", "ごみ箱へ"),

@@ -1665,6 +1665,10 @@ impl App {
             UndoOp::Moved(pairs) => {
                 let mut failed: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
                 for (src, dst) in pairs {
+                    // Birleştirilerek taşınmışsa kaynak klasör silinmiştir
+                    if let Some(parent) = src.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
                     if std::fs::rename(&dst, &src).is_err() {
                         if let Some(parent) = src.parent() {
                             failed.entry(parent.to_path_buf()).or_default().push(dst);
