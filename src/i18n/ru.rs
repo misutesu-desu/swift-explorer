@@ -414,4 +414,9 @@ pub static TABLE: &[(&str, &str)] = &[
     ("{} kapatılamadı, yönetici olarak çalışıyor olabilir", "Не удалось закрыть {}. Возможно, она запущена от имени администратора"),
     ("Tekrar dene", "Повторить"),
     ("Uygulamalar yükleniyor…", "Загрузка приложений…"),
+    ("Ctrl+Y / Ctrl+Shift+Z", "Ctrl+Y / Ctrl+Shift+Z"),
+    ("Yinele: geri alınan işlemi yeniden yap", "Повтор: вернуть отменённое действие"),
+    ("Yinelenecek bir işlem yok", "Нечего повторять"),
+    ("İşlem yinelendi", "Действие повторено"),
+    ("Yinelenemedi: {}", "Не удалось повторить: {}"),
 ];

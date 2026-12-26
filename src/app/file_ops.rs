@@ -1,5 +1,6 @@
 //! Dosya işleri: yapıştırma, oluşturma, yeniden adlandırma ve geri alma
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use super::*;
@@ -12,6 +13,10 @@ pub(super) struct Ops {
     done_rx: Receiver<Done>,
     /// Sonucu henüz işlenmemiş kısa işler
     running: usize,
+    /// Süren geri alma ve yineleme işleri, `Job` adresiyle
+    steps: Vec<(usize, Step)>,
+    /// Öncekiler bitmeden istenen geri alma (`false`) ve yinelemeler (`true`)
+    queue: VecDeque<bool>,
 }
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
@@ -21,8 +26,60 @@ impl Ops {
         let (worker, work) = channel::<Box<dyn FnOnce() + Send>>();
         std::thread::spawn(move || work.into_iter().for_each(|f| f()));
         let (done_tx, done_rx) = channel();
-        Ops { worker, done_tx, done_rx, running: 0 }
+        Ops { worker, done_tx, done_rx, running: 0, steps: Vec::new(), queue: VecDeque::new() }
     }
+}
+
+/// Geri alınabilecek ve yinelenebilecek işler
+#[derive(Default)]
+pub(super) struct History {
+    undo: Vec<UndoOp>,
+    redo: Vec<UndoOp>,
+    /// Her yeni işte artar
+    epoch: u64,
+}
+
+/// Süren bir geri alma ya da yineleme
+struct Step {
+    op: UndoOp,
+    redo: bool,
+    epoch: u64,
+}
+
+impl History {
+    /// Yeni bir iş yapıldı; önceden geri alınanlar artık yinelenemez
+    pub(super) fn push(&mut self, op: UndoOp) {
+        self.undo.push(op);
+        self.redo.clear();
+        self.epoch += 1;
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.undo.is_empty()
+    }
+
+    /// Geri alınabilecekler, sonuncusu en sonda
+    pub(super) fn ops(&self) -> &[UndoOp] {
+        &self.undo
+    }
+
+    fn take(&mut self, redo: bool) -> Option<Step> {
+        let op = if redo { self.redo.pop() } else { self.undo.pop() }?;
+        Some(Step { op, redo, epoch: self.epoch })
+    }
+
+    fn settle(&mut self, step: Step) {
+        if step.redo {
+            self.undo.push(step.op);
+        } else if step.epoch == self.epoch {
+            // Geri alma sürerken yeni bir iş yapıldıysa yineleme onun üzerine gelemez
+            self.redo.push(step.op);
+        }
+    }
+}
+
+fn swapped(pairs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
+    pairs.into_iter().map(|(a, b)| (b, a)).collect()
 }
 
 /// Toplu yeniden adlandırır ve yeni girdileri okur
@@ -96,6 +153,12 @@ impl App {
     pub(super) fn poll_ops(&mut self) {
         while let Ok(done) = self.ops.done_rx.try_recv() {
             done(self);
+        }
+        if !self.history_busy() {
+            if let Some(redo) = self.ops.queue.pop_front() {
+                self.run_history(redo);
+                self.ctx.request_repaint();
+            }
         }
     }
 
@@ -197,60 +260,85 @@ impl App {
         });
     }
 
-    pub(super) fn do_undo(&mut self) {
-        let Some(op) = self.undo.pop() else {
-            self.toast(crate::i18n::t("Geri alınacak bir işlem yok"), false);
+    fn history_busy(&self) -> bool {
+        self.ops.running > 0 || !self.ops.steps.is_empty()
+    }
+
+    /// Son işi geri alır ya da son geri alınanı yineler
+    pub(super) fn run_history(&mut self, redo: bool) {
+        // Yığın ancak süren işler bitince doğrudur
+        if self.history_busy() {
+            self.ops.queue.push_back(redo);
+            return;
+        }
+        let Some(step) = self.undo.take(redo) else {
+            self.toast(crate::i18n::t(if redo { "Yinelenecek bir işlem yok" } else { "Geri alınacak bir işlem yok" }), false);
             return;
         };
         let ctx = self.ctx.clone();
-        match op {
-            UndoOp::Rename { from, to } => match std::fs::rename(&to, &from) {
-                Ok(()) => {
-                    self.toast(crate::i18n::t("Yeniden adlandırma geri alındı"), false);
-                    self.reload_active(Some(from));
-                }
-                Err(e) => self.toast(crate::i18n::tf("Geri alınamadı: {}", &[&e]), true),
-            },
-            UndoOp::Created(p) => {
-                self.push_job(fsutil::spawn_delete(vec![p], false, ctx), false);
-                self.toast(crate::i18n::t("Oluşturma geri alındı"), false);
-            }
-            UndoOp::Moved(pairs) => {
-                let mut failed: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
-                for (src, dst) in pairs {
-                    // Birleştirilerek taşınmışsa kaynak klasör silinmiştir
-                    if let Some(parent) = src.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if std::fs::rename(&dst, &src).is_err() {
-                        if let Some(parent) = src.parent() {
-                            failed.entry(parent.to_path_buf()).or_default().push(dst);
-                        }
-                    }
-                }
-                for (parent, files) in failed {
-                    self.push_job(fsutil::spawn_transfer(files, parent, true, Conflict::KeepBoth, ctx.clone()), false);
-                }
-                self.toast(crate::i18n::t("Taşıma geri alındı"), false);
-            }
-            UndoOp::Copied(dsts) => {
-                self.push_job(fsutil::spawn_delete(dsts, false, ctx), false);
-                self.toast(crate::i18n::t("Kopyalama geri alındı (kopyalar geri dönüşüm kutusuna)"), false);
-            }
-            UndoOp::Trashed(paths) => {
-                self.push_job(fsutil::spawn_restore(paths, ctx), false);
+        let job = match &step.op {
+            UndoOp::Rename { from, to } => {
+                let (from, to) = if redo { (from.clone(), to.clone()) } else { (to.clone(), from.clone()) };
+                let work = move || match fsutil::rename_new(&from, &to) {
+                    Ok(()) => Ok((fsutil::read_entry(&to).into_iter().collect(), vec![(from, to)])),
+                    Err(e) => Err(e.to_string()),
+                };
+                self.background(work, |app, r| app.history_renamed(step, r));
+                return;
             }
             UndoOp::Renamed(pairs) => {
-                let back: Vec<(PathBuf, PathBuf)> = pairs.into_iter().map(|(from, to)| (to, from)).collect();
-                match crate::rename::apply(&back) {
-                    Ok(()) => {
-                        self.toast(crate::i18n::t("Yeniden adlandırma geri alındı"), false);
-                        self.reload_active(None);
-                    }
-                    Err(e) => self.toast(crate::i18n::tf("Geri alınamadı: {}", &[&e]), true),
-                }
+                let pairs = if redo { pairs.clone() } else { swapped(pairs.clone()) };
+                self.background(move || rename_all(&pairs).map(|e| (e, pairs)), |app, r| app.history_renamed(step, r));
+                return;
             }
+            UndoOp::Moved(pairs) => fsutil::spawn_moves(if redo { pairs.clone() } else { swapped(pairs.clone()) }, ctx),
+            UndoOp::Created(p) if redo => fsutil::spawn_restore(vec![p.clone()], ctx),
+            UndoOp::Created(p) => fsutil::spawn_delete(vec![p.clone()], false, ctx),
+            UndoOp::Copied(paths) if redo => fsutil::spawn_restore(paths.clone(), ctx),
+            UndoOp::Trashed(paths) if !redo => fsutil::spawn_restore(paths.clone(), ctx),
+            UndoOp::Copied(paths) | UndoOp::Trashed(paths) => fsutil::spawn_delete(paths.clone(), false, ctx),
+        };
+        self.ops.steps.push((Arc::as_ptr(&job) as usize, step));
+        self.push_job(job, false);
+    }
+
+    fn history_renamed(&mut self, step: Step, r: Result<(Vec<Entry>, Vec<(PathBuf, PathBuf)>), String>) {
+        match r {
+            Ok((entries, pairs)) => {
+                let select = if let [(_, to)] = pairs.as_slice() { Some(to.clone()) } else { None };
+                self.show_renamed(&pairs, entries, select);
+                self.toast(crate::i18n::t(if step.redo { "İşlem yinelendi" } else { "Yeniden adlandırma geri alındı" }), false);
+                self.undo.settle(step);
+            }
+            Err(e) => self.toast(crate::i18n::tf(if step.redo { "Yinelenemedi: {}" } else { "Geri alınamadı: {}" }, &[&e]), true),
         }
+    }
+
+    /// Biten iş bir geri alma ya da yinelemeyse karşı yığına geçirir. Dönen metin, hatasız
+    /// bittiyse gösterilecek bildirimdir.
+    pub(super) fn settle_history(&mut self, key: usize, job: &Job) -> Option<&'static str> {
+        let i = self.ops.steps.iter().position(|(k, _)| *k == key)?;
+        let (_, mut step) = self.ops.steps.remove(i);
+        let text = match (&step.op, step.redo) {
+            (_, true) => "İşlem yinelendi",
+            (UndoOp::Moved(_), _) => "Taşıma geri alındı",
+            (UndoOp::Copied(_), _) => "Kopyalama geri alındı (kopyalar geri dönüşüm kutusuna)",
+            (UndoOp::Trashed(_), _) => "Geri dönüşüm kutusundan geri yüklendi",
+            _ => "Oluşturma geri alındı",
+        };
+        let done = if let UndoOp::Moved(pairs) = &mut step.op {
+            // Bir kısmı taşınamadıysa ya da başka ad aldıysa karşı yönde yalnızca gerçekten taşınanlar var
+            let moved = job.pairs.lock().unwrap().clone();
+            *pairs = if step.redo { moved } else { swapped(moved) };
+            !pairs.is_empty()
+        } else {
+            job.errors.lock().unwrap().is_empty()
+        };
+        if done {
+            self.undo.settle(step);
+        }
+        self.ctx.request_repaint();
+        Some(crate::i18n::t(text))
     }
 
     /// `undoable`: bittiğinde geri-al yığınına kaydedilsin mi (geri alma işlerinin kendisi kaydedilmez)
@@ -259,5 +347,55 @@ impl App {
             self.silent_jobs.push(Arc::as_ptr(&job) as usize);
         }
         self.jobs.push(job);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn created(n: &str) -> UndoOp {
+        UndoOp::Created(PathBuf::from(n))
+    }
+
+    fn name(step: Option<Step>) -> Option<String> {
+        match step?.op {
+            UndoOp::Created(p) => Some(p.display().to_string()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn undone_steps_come_back_in_order_and_a_new_one_clears_them() {
+        let mut h = History::default();
+        h.push(created("a"));
+        h.push(created("b"));
+        for _ in 0..2 {
+            let step = h.take(false).unwrap();
+            h.settle(step);
+        }
+        assert!(h.is_empty());
+        let step = h.take(true).unwrap();
+        h.settle(step);
+        // Yinelenen iş yeniden geri alınabilir, sıradaki yineleme yerinde durur
+        assert_eq!(name(h.take(false)).as_deref(), Some("a"));
+        assert_eq!(name(h.take(true)).as_deref(), Some("b"));
+
+        h.push(created("c"));
+        let step = h.take(false).unwrap();
+        h.settle(step);
+        h.push(created("d"));
+        assert!(h.take(true).is_none());
+    }
+
+    #[test]
+    fn an_undo_that_ends_after_a_new_step_cannot_be_repeated() {
+        let mut h = History::default();
+        h.push(created("a"));
+        let running = h.take(false).unwrap();
+        h.push(created("b"));
+        h.settle(running);
+        assert!(h.take(true).is_none());
+        assert_eq!(name(h.take(false)).as_deref(), Some("b"));
     }
 }

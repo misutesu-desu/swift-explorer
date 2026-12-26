@@ -117,6 +117,7 @@ enum Action {
     /// Seçili öğeleri öbür bölmenin klasörüne kopyala ya da taşı
     ToOtherPane { cut: bool },
     Undo,
+    Redo,
 }
 
 /// Explorer'ın "Bu bilgisayar" menüsündeki Windows araçları
@@ -281,7 +282,7 @@ pub struct App {
     type_names: HashMap<String, String>,
     hwnd: Option<isize>,
     renaming: Option<Renaming>,
-    undo: Vec<UndoOp>,
+    undo: History,
     ops: Ops,
     /// Sağ tık menüsüne eklenen Windows menü öğeleri; menü açıkken seçili öğeler için okunur
     shell_menu: shell::ShellMenu,
@@ -457,7 +458,7 @@ impl App {
             shell_menu: shell::ShellMenu::new(&ctx),
             shell_wanted: false,
             hidden_shell: cfg.hidden_shell_items,
-            undo: vec![],
+            undo: History::default(),
             ops: Ops::new(),
             subdirs: HashMap::new(),
             subdirs_pending: Default::default(),
@@ -732,6 +733,7 @@ impl eframe::App for App {
         for j in finished {
             let key = Arc::as_ptr(&j) as usize;
             let silent = self.silent_jobs.contains(&key);
+            let history = self.settle_history(key, &j);
             self.silent_jobs.retain(|k| *k != key);
             let pairs = j.pairs.lock().unwrap().clone();
             let pair_count = pairs.len();
@@ -740,7 +742,7 @@ impl eframe::App for App {
                     JobKind::Transfer if j.cut => self.undo.push(UndoOp::Moved(pairs)),
                     JobKind::Transfer => self.undo.push(UndoOp::Copied(pairs.into_iter().map(|(_, d)| d).collect())),
                     JobKind::Delete if !j.permanent => self.undo.push(UndoOp::Trashed(pairs.into_iter().map(|(s, _)| s).collect())),
-                    JobKind::Archive => self.undo.extend(pairs.into_iter().map(|(_, d)| UndoOp::Created(d))),
+                    JobKind::Archive => pairs.into_iter().for_each(|(_, d)| self.undo.push(UndoOp::Created(d))),
                     _ => {}
                 }
             }
@@ -760,10 +762,10 @@ impl eframe::App for App {
                 self.toast(format!("{first}{more}"), true);
             } else if j.cancel.load(Relaxed) {
                 self.toast(crate::i18n::tf("İptal edildi: {}", &[&j.label]), false);
+            } else if let Some(text) = history {
+                self.toast(text, false);
             } else if j.kind == JobKind::Delete && !j.permanent {
                 self.trashed_toast(pair_count, !silent && pair_count > 0);
-            } else if j.kind == JobKind::Restore {
-                self.toast(crate::i18n::t("Geri dönüşüm kutusundan geri yüklendi"), false);
             } else if j.kind == JobKind::Transfer && j.started.elapsed() > Duration::from_secs(2) {
                 self.toast(crate::i18n::tf("Diske yazıldı, sürücüyü çıkarabilirsiniz: {}", &[&j.label]), false);
             }

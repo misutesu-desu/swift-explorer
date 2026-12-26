@@ -414,4 +414,9 @@ pub static TABLE: &[(&str, &str)] = &[
     ("{} kapatılamadı, yönetici olarak çalışıyor olabilir", "无法关闭 {}。它可能正在以管理员身份运行"),
     ("Tekrar dene", "重试"),
     ("Uygulamalar yükleniyor…", "正在加载应用…"),
+    ("Ctrl+Y / Ctrl+Shift+Z", "Ctrl+Y / Ctrl+Shift+Z"),
+    ("Yinele: geri alınan işlemi yeniden yap", "恢复：重新执行已撤消的操作"),
+    ("Yinelenecek bir işlem yok", "没有可恢复的操作"),
+    ("İşlem yinelendi", "已恢复操作"),
+    ("Yinelenemedi: {}", "无法恢复：{}"),
 ];

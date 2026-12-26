@@ -573,6 +573,11 @@ static TABLE: &[(&str, &str)] = &[
     ("{} kapatılamadı, yönetici olarak çalışıyor olabilir", "Couldn't close {}. It may be running as administrator"),
     ("Tekrar dene", "Try again"),
     ("Uygulamalar yükleniyor…", "Loading apps…"),
+    ("Ctrl+Y / Ctrl+Shift+Z", "Ctrl+Y / Ctrl+Shift+Z"),
+    ("Yinele: geri alınan işlemi yeniden yap", "Redo: repeat what was undone"),
+    ("Yinelenecek bir işlem yok", "Nothing to redo"),
+    ("İşlem yinelendi", "Redone"),
+    ("Yinelenemedi: {}", "Couldn't redo: {}"),
 ];
 
 #[cfg(test)]

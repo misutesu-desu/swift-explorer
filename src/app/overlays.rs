@@ -91,8 +91,8 @@ impl App {
     /// `undoable`: bu silme geri al yığınının tepesine yazıldı
     pub(super) fn trashed_toast(&mut self, count: usize, undoable: bool) {
         let mut toast = Toast::new(crate::i18n::tf("{} öğe geri dönüşüm kutusuna taşındı", &[&count]), false);
-        if let (true, Some(UndoOp::Trashed(paths))) = (undoable, self.undo.last()) {
-            toast.undo = Some((self.undo.len(), paths.clone()));
+        if let (true, Some(UndoOp::Trashed(paths))) = (undoable, self.undo.ops().last()) {
+            toast.undo = Some((self.undo.ops().len(), paths.clone()));
             // Düğmeye yetişilebilsin
             toast.left = Some(Duration::from_secs(8));
         }
@@ -161,7 +161,7 @@ impl App {
                         ui.label(icon_rt(icon).color(c));
                         // Metin sarılırken sağdaki düğmelere yer kalsın
                         let (name, keys) = crate::palette::split_shortcut(crate::i18n::t("Geri al                   Ctrl+Z"));
-                        let can_undo = toast.undoes_top(&self.undo);
+                        let can_undo = toast.undoes_top(self.undo.ops());
                         let gap = ui.spacing().item_spacing.x;
                         let mut text_w = ui.available_width() - 22.0 - gap;
                         if can_undo {

@@ -414,4 +414,9 @@ pub static TABLE: &[(&str, &str)] = &[
     ("{} kapatılamadı, yönetici olarak çalışıyor olabilir", "{} konnte nicht geschlossen werden. Es läuft möglicherweise als Administrator"),
     ("Tekrar dene", "Wiederholen"),
     ("Uygulamalar yükleniyor…", "Apps werden geladen…"),
+    ("Ctrl+Y / Ctrl+Shift+Z", "Ctrl+Y / Ctrl+Shift+Z"),
+    ("Yinele: geri alınan işlemi yeniden yap", "Wiederholen: Rückgängig gemachtes erneut ausführen"),
+    ("Yinelenecek bir işlem yok", "Nichts zu wiederholen"),
+    ("İşlem yinelendi", "Aktion wiederholt"),
+    ("Yinelenemedi: {}", "Konnte nicht wiederholt werden: {}"),
 ];

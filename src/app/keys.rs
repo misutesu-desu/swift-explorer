@@ -10,6 +10,7 @@ pub(super) const HELP: &[(&str, &str)] = &[
     ("Ctrl+E / Ctrl+F / F3", "Arama kutusu — yazdıkça filtreler, Enter alt klasörlerde arar ★"),
     ("Ctrl+C / Ctrl+X / Ctrl+V", "Kopyala / Kes / Yapıştır (Explorer ile karşılıklı)"),
     ("Ctrl+Z", "Geri al: yeniden adlandırma, taşıma, kopyalama, silme"),
+    ("Ctrl+Y / Ctrl+Shift+Z", "Yinele: geri alınan işlemi yeniden yap"),
     ("F2", "Yeniden adlandır (yerinde)"),
     ("F2 (birden çok öğe seçiliyken)", "Toplu yeniden adlandır: bul ve değiştir, numara, tarih ★"),
     ("Del / Shift+Del", "Geri dönüşüm kutusuna / kalıcı sil"),
@@ -178,6 +179,18 @@ impl App {
             }
         });
 
+        // Son iş hangi sayfada olunursa olsun geri alınabilir; metin kutusunda bu tuşlar metnindir
+        if !typing {
+            ctx.input_mut(|i| {
+                if shortcut(i, Modifiers::CTRL, Key::Z) {
+                    actions.push(Action::Undo);
+                }
+                if shortcut(i, Modifiers::CTRL, Key::Y) || shortcut(i, Modifiers::CTRL | Modifiers::SHIFT, Key::Z) {
+                    actions.push(Action::Redo);
+                }
+            });
+        }
+
         if typing || home {
             return;
         }
@@ -186,9 +199,6 @@ impl App {
         ctx.input_mut(|i| {
             if shortcut(i, Modifiers::CTRL | Modifiers::SHIFT, Key::N) {
                 actions.push(Action::NewFolder);
-            }
-            if shortcut(i, Modifiers::CTRL, Key::Z) {
-                actions.push(Action::Undo);
             }
             if shortcut(i, Modifiers::CTRL, Key::A) {
                 actions.push(Action::SelectAll);

@@ -414,4 +414,9 @@ pub static TABLE: &[(&str, &str)] = &[
     ("{} kapatılamadı, yönetici olarak çalışıyor olabilir", "{} を閉じられませんでした。管理者として実行されている可能性があります"),
     ("Tekrar dene", "再試行"),
     ("Uygulamalar yükleniyor…", "アプリを読み込んでいます…"),
+    ("Ctrl+Y / Ctrl+Shift+Z", "Ctrl+Y / Ctrl+Shift+Z"),
+    ("Yinele: geri alınan işlemi yeniden yap", "やり直し: 元に戻した操作をもう一度行う"),
+    ("Yinelenecek bir işlem yok", "やり直す操作はありません"),
+    ("İşlem yinelendi", "操作をやり直しました"),
+    ("Yinelenemedi: {}", "やり直せませんでした: {}"),
 ];

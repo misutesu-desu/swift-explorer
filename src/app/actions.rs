@@ -470,7 +470,8 @@ impl App {
                 self.view_level = l.min(VIEW_LEVELS.len() - 1);
                 self.tab().scroll_to_cursor = true;
             }
-            Action::Undo => self.do_undo(),
+            Action::Undo => self.run_history(false),
+            Action::Redo => self.run_history(true),
         }
     }
 }

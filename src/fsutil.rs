@@ -1009,14 +1009,37 @@ fn sync_to_disk(_written: &[PathBuf], dests: &HashSet<PathBuf>) -> Vec<String> {
 
 pub fn spawn_transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool, decisions: impl Into<Decisions>, ctx: egui::Context) -> Arc<Job> {
     let verb = if cut { crate::i18n::t("Taşınıyor") } else { crate::i18n::t("Kopyalanıyor") };
-    let dest_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dest.to_string_lossy().into_owned());
-    let mut job = Job::new(crate::i18n::tf("{}: {} öğe → {}", &[&verb, &srcs.len(), &dest_name]), JobKind::Transfer);
-    Arc::get_mut(&mut job).unwrap().cut = cut;
-    let j = job.clone();
+    let items: Vec<(PathBuf, PathBuf)> = srcs.into_iter().filter_map(|s| s.file_name().map(|n| dest.join(n)).map(|d| (s, d))).collect();
+    let (job, j) = transfer_job(verb, &items, &dest, cut);
     let decisions = decisions.into();
     thread::spawn(move || {
-        let items = srcs.into_iter().filter_map(|s| s.file_name().map(|n| dest.join(n)).map(|d| (s, d))).collect();
         transfer(&j, items, &decisions, &ctx);
+        j.finish();
+        ctx.request_repaint();
+    });
+    job
+}
+
+fn transfer_job(verb: &str, items: &[(PathBuf, PathBuf)], dest: &Path, cut: bool) -> (Arc<Job>, Arc<Job>) {
+    let dest_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dest.to_string_lossy().into_owned());
+    let mut job = Job::new(crate::i18n::tf("{}: {} öğe → {}", &[&verb, &items.len(), &dest_name]), JobKind::Transfer);
+    Arc::get_mut(&mut job).unwrap().cut = cut;
+    (job.clone(), job)
+}
+
+/// Her öğeyi verilen yola taşır, taşımayı geri almak ve yinelemek için. Yol doluysa öğe
+/// "- Kopya" ekiyle yanına konur.
+pub fn spawn_moves(pairs: Vec<(PathBuf, PathBuf)>, ctx: egui::Context) -> Arc<Job> {
+    let dest = pairs.first().map(|(_, to)| dest_of(to)).unwrap_or_default();
+    let (job, j) = transfer_job(crate::i18n::t("Taşınıyor"), &pairs, &dest, true);
+    thread::spawn(move || {
+        // Birleştirilerek taşınmışsa kaynak klasör silinmiştir
+        for dir in pairs.iter().filter_map(|(_, to)| to.parent()).collect::<HashSet<_>>() {
+            if let Err(e) = fs::create_dir_all(dir) {
+                j.err(format!("{}: {e}", dir.display()));
+            }
+        }
+        transfer(&j, pairs, &Conflict::KeepBoth.into(), &ctx);
         j.finish();
         ctx.request_repaint();
     });
@@ -1668,6 +1691,29 @@ mod tests {
         assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"b");
         rename_new(&root.join("a.txt"), &root.join("A.txt")).unwrap();
         assert!(fs::read_dir(&root).unwrap().any(|e| e.unwrap().file_name() == "A.txt"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_move_can_be_taken_back_and_repeated() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-moves-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("to")).unwrap();
+        fs::write(root.join("to/a - Kopya.txt"), b"a").unwrap();
+        // Kaynak klasör artık yok ve öğe hedefte başka ad almış
+        let pair = (root.join("from/a.txt"), root.join("to/a - Kopya.txt"));
+        let moves = |from: &PathBuf, to: &PathBuf| {
+            let job = spawn_moves(vec![(from.clone(), to.clone())], egui::Context::default());
+            while !job.finished.load(Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(job.errors.lock().unwrap().is_empty());
+            assert_eq!(*job.pairs.lock().unwrap(), [(from.clone(), to.clone())]);
+            assert!(!from.exists());
+            assert_eq!(fs::read(to).unwrap(), b"a");
+        };
+        moves(&pair.1, &pair.0);
+        moves(&pair.0, &pair.1);
         fs::remove_dir_all(&root).unwrap();
     }
 
