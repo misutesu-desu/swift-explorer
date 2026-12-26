@@ -805,6 +805,9 @@ struct Planner<'a> {
     moved_dirs: HashSet<PathBuf>,
     /// Aktarılacak öğelerin kendisi
     roots: HashSet<PathBuf>,
+    /// Taşınmak üzere kopyalanacak öğeler ve onları içeren klasörler
+    leaving: HashSet<PathBuf>,
+    around_leaving: HashSet<PathBuf>,
 }
 
 fn taken_key(p: &Path) -> PathBuf {
@@ -858,6 +861,10 @@ impl Planner<'_> {
 
     fn child(&mut self, src: &Path, dst: PathBuf, inherit: Option<Conflict>, fresh: bool, at: &mut Source, source: usize) -> io::Result<()> {
         self.job.interrupted()?;
+        // Kendi başına başka yere taşınıyor
+        if self.leaving.contains(src) {
+            return Ok(());
+        }
         let md = fs::symlink_metadata(src)?;
         let is_dir = attributes(src, &md) & ATTR_DIR != 0;
         match self.resolve(src, is_dir, dst, inherit, fresh) {
@@ -1128,8 +1135,13 @@ pub fn spawn_moves(pairs: Vec<(PathBuf, PathBuf)>, ctx: egui::Context) -> Arc<Jo
     let dest = pairs.first().map(|(_, to)| dest_of(to)).unwrap_or_default();
     let (job, j) = transfer_job(crate::i18n::t("Taşınıyor"), &pairs, &dest, true);
     thread::spawn(move || {
-        // Birleştirilerek taşınmışsa kaynak klasör silinmiştir
+        // Birleştirilerek taşınmışsa kaynak klasör silinmiştir. Bu işte kendisi taşınacak klasör
+        // önceden oluşturulmaz, yoksa yeri dolu görünür.
+        let targets: HashSet<&Path> = pairs.iter().map(|(_, to)| to.as_path()).collect();
         for dir in pairs.iter().filter_map(|(_, to)| to.parent()).collect::<HashSet<_>>() {
+            if dir.ancestors().any(|a| targets.contains(a)) {
+                continue;
+            }
             if let Err(e) = fs::create_dir_all(dir) {
                 j.err(format!("{}: {e}", dir.display()));
             }
@@ -1151,6 +1163,8 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
         taken: HashSet::new(),
         moved_dirs: HashSet::new(),
         roots: items.iter().map(|(s, _)| taken_key(s)).collect(),
+        leaving: HashSet::new(),
+        around_leaving: HashSet::new(),
     };
     let mut sources: Vec<Source> = Vec::new();
     let mut dests: HashSet<PathBuf> = HashSet::new();
@@ -1182,7 +1196,8 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
         };
         let Place::At { dst, new, inherit } = place else { continue };
         // Aynı sürücüde taşıma: anında yeniden adlandırma. Var olan klasörle ise birleştirilir.
-        if cut && (new || !real_dir) && fs::rename(&s, &dst).is_ok() {
+        // İçinden kopyalanmayı bekleyen bir öğe varsa klasör yerinde kalmalı.
+        if cut && (new || !real_dir) && !plan.around_leaving.contains(&s) && fs::rename(&s, &dst).is_ok() {
             if real_dir {
                 plan.moved_dirs.insert(taken_key(&dst));
             } else {
@@ -1191,6 +1206,13 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
             j.files.fetch_add(1, Relaxed);
             j.pairs.lock().unwrap().push((s, dst));
             continue;
+        }
+        if cut {
+            for dir in parent.ancestors() {
+                if !plan.around_leaving.insert(dir.to_path_buf()) {
+                    break;
+                }
+            }
         }
         let mut at = Source {
             created: Vec::new(),
@@ -1209,6 +1231,9 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx:
             }
         }
         sources.push(at);
+        if cut {
+            plan.leaving.insert(s);
+        }
         if stop {
             break;
         }
@@ -2100,6 +2125,25 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("n/foo/x")).unwrap(), "orta");
         let left: Vec<_> = fs::read_dir(root.join("n/foo/foo")).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect();
         assert_eq!(left, ["alt"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_planned_item_is_not_carried_away_with_its_folder() {
+        let root = test_dir("nested");
+        put(root.join("to/foo/x"), "a");
+        put(root.join("to/foo/y"), "b");
+        put(root.join("b/foo/kalan"), "k");
+        fs::create_dir_all(root.join("a")).unwrap();
+        // y, dolu bir klasörle birleştiği için kopyalanarak taşınır; ardından foo'nun kendisi gider
+        let pairs = vec![(root.join("to/foo/sub"), root.join("b/foo/sub")), (root.join("to/foo"), root.join("a/foo"))];
+        put(root.join("to/foo/sub/y"), "s");
+        put(root.join("b/foo/sub/eski"), "e");
+        let job = spawn_moves(pairs, egui::Context::default());
+        wait(&job);
+        assert_eq!(*job.errors.lock().unwrap(), Vec::<String>::new());
+        assert!(!root.join("to/foo").exists() && !root.join("a/foo/sub").exists());
+        assert!(root.join("a/foo/x").exists() && root.join("b/foo/sub/y").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 

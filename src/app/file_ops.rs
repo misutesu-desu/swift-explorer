@@ -84,8 +84,10 @@ impl History {
     }
 }
 
+/// Ters yöndeki taşımalar. Sıra da tersine döner: bir klasörün içine sonradan taşınan öğe, klasör
+/// yerine dönmeden önce oradan çıkmalı.
 fn swapped(pairs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
-    pairs.into_iter().map(|(a, b)| (b, a)).collect()
+    pairs.into_iter().rev().map(|(a, b)| (b, a)).collect()
 }
 
 /// Toplu yeniden adlandırır ve yeni girdileri okur
@@ -423,6 +425,37 @@ mod tests {
         h.settle(step);
         h.push(created("d"));
         assert!(h.take(true).is_none());
+    }
+
+    #[test]
+    fn merged_folders_go_back_to_their_own_places() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-unmerge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (p, text) in [("a/foo/x", "a"), ("b/foo/x", "b"), ("b/foo/y", "y")] {
+            std::fs::create_dir_all(root.join(p).parent().unwrap()).unwrap();
+            std::fs::write(root.join(p), text).unwrap();
+        }
+        std::fs::create_dir_all(root.join("to")).unwrap();
+        let wait = |job: Arc<Job>| {
+            while !job.finished.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(*job.errors.lock().unwrap(), Vec::<String>::new());
+            let pairs = job.pairs.lock().unwrap().clone();
+            pairs
+        };
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
+        let ctx = egui::Context::default();
+        let mut pairs = wait(fsutil::spawn_transfer(vec![root.join("a/foo"), root.join("b/foo")], root.join("to"), true, Conflict::KeepBoth, ctx.clone()));
+        for _ in 0..2 {
+            assert_eq!(std::fs::read_dir(root.join("to/foo")).unwrap().count(), 3);
+            pairs = swapped(wait(fsutil::spawn_moves(swapped(pairs), ctx.clone())));
+            assert_eq!([read("a/foo/x"), read("b/foo/x"), read("b/foo/y")], ["a", "b", "y"]);
+            assert_eq!(std::fs::read_dir(root.join("a/foo")).unwrap().count(), 1);
+            assert!(!root.join("to/foo").exists());
+            pairs = wait(fsutil::spawn_moves(pairs, ctx.clone()));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
