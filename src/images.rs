@@ -23,6 +23,28 @@ struct Req {
     icon_only: bool,
 }
 
+/// Bekleyen istekler. Sondaki önce işlenir: hızlı kaydırmada ekrandaki öğeler önce gelir.
+#[derive(Default)]
+struct Queue {
+    icons: Vec<Req>,
+    thumbs: Vec<Req>,
+}
+
+impl Queue {
+    fn push(&mut self, r: Req) {
+        if r.icon_only { &mut self.icons } else { &mut self.thumbs }.push(r);
+    }
+
+    fn pop(&mut self, icons_only: bool) -> Option<Req> {
+        self.icons.pop().or_else(|| if icons_only { None } else { self.thumbs.pop() })
+    }
+
+    /// Ekranda olmayanları en sona bırakır, iki kümenin kendi sırası değişmez
+    fn defer_thumbs(&mut self, on_screen: impl Fn(&Req) -> bool) {
+        self.thumbs.sort_by_cached_key(|r| on_screen(r));
+    }
+}
+
 type Done = (String, Option<egui::ColorImage>);
 type EarlyKey = (PathBuf, i32, bool);
 
@@ -36,7 +58,7 @@ enum Early {
 /// hazırlanırken çağrılır; Windows kabuğunun soğuk açılışı (COM, ikon işleyicileri)
 /// ve ilk ekranın ikonları pencere beklenirken biter.
 struct Workers {
-    queue: Arc<(Mutex<Vec<Req>>, Condvar)>,
+    queue: Arc<(Mutex<Queue>, Condvar)>,
     tx: Sender<Done>,
     rx: Mutex<Option<Receiver<Done>>>,
 }
@@ -73,9 +95,11 @@ fn produce(req: &Req) -> Option<egui::ColorImage> {
 
 fn workers() -> &'static Workers {
     WORKERS.get_or_init(|| {
-        let queue: Arc<(Mutex<Vec<Req>>, Condvar)> = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         let (tx, rx): (Sender<Done>, _) = channel();
-        for _ in 0..4 {
+        for n in 0..4 {
+            // Küçük resim üretmek saniyeler sürebilir; biri hep simgelere açık kalır
+            let icons_only = n == 0;
             let q = queue.clone();
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -85,7 +109,7 @@ fn workers() -> &'static Workers {
                         let (m, cv) = &*q;
                         let mut g = m.lock().unwrap();
                         loop {
-                            if let Some(r) = g.pop() {
+                            if let Some(r) = g.pop(icons_only) {
                                 break r;
                             }
                             g = cv.wait(g).unwrap();
@@ -142,7 +166,11 @@ pub fn prefetch(items: Vec<EarlyKey>) {
     // LIFO kuyruk: ilk öğe en önce işlensin diye ters sırayla ve dibe ekle
     reqs.reverse();
     let (m, cv) = &*workers().queue;
-    m.lock().unwrap().splice(0..0, reqs);
+    let (icons, thumbs): (Vec<Req>, Vec<Req>) = reqs.into_iter().partition(|r| r.icon_only);
+    let mut q = m.lock().unwrap();
+    q.icons.splice(0..0, icons);
+    q.thumbs.splice(0..0, thumbs);
+    drop(q);
     cv.notify_all();
 }
 
@@ -169,7 +197,6 @@ struct Slot {
 }
 
 /// Arka plan iş parçacıklarında ikon/küçük resim üretip doku olarak önbelleğe alır.
-/// İstekler LIFO işlenir: hızlı kaydırmada ekrandaki öğeler önce gelir.
 /// Piksel olarak aynı görüntüler (ör. binlerce standart klasör ikonu) tek dokuyu paylaşır.
 pub struct ImageCache {
     textures: HashMap<String, Slot>,
@@ -177,7 +204,9 @@ pub struct ImageCache {
     unique: HashMap<u64, (egui::TextureHandle, usize)>,
     unique_bytes: usize,
     frame: u64,
-    queue: Arc<(Mutex<Vec<Req>>, Condvar)>,
+    /// Bekleyen bir görüntü yeniden ekrana girdi: kuyrukta öne alınmalı
+    reorder: bool,
+    queue: Arc<(Mutex<Queue>, Condvar)>,
     rx: Receiver<Done>,
     tx: Sender<Done>,
 }
@@ -192,6 +221,7 @@ impl ImageCache {
             unique: HashMap::new(),
             unique_bytes: 0,
             frame: 0,
+            reorder: false,
             queue: w.queue.clone(),
             rx,
             tx: w.tx.clone(),
@@ -200,6 +230,7 @@ impl ImageCache {
 
     pub fn get(&mut self, key: &str, path: &Path, size: i32, icon_only: bool) -> Img {
         if let Some(t) = self.textures.get_mut(key) {
+            self.reorder |= !icon_only && t.used + 1 < self.frame && matches!(t.img, Img::Pending(_));
             t.used = self.frame;
             return t.img.clone();
         }
@@ -210,7 +241,8 @@ impl ImageCache {
         }
         let (m, cv) = &*self.queue;
         m.lock().unwrap().push(Req { key: key.to_string(), path: path.to_path_buf(), size, icon_only });
-        cv.notify_one();
+        // Tek uyandırma, küçük resim alamayan simge iş parçacığına denk gelebilir
+        cv.notify_all();
         pending
     }
 
@@ -244,19 +276,22 @@ impl ImageCache {
     /// Açılış ön istekleri kuyrukta kalır; ilgili sekme/görünüm hâlâ isteyebilir.
     pub fn drop_pending(&mut self) {
         let mut q = self.queue.0.lock().unwrap();
-        let mut keep = Vec::new();
-        for r in q.drain(..) {
-            if r.key.is_empty() {
-                keep.push(r);
-            } else {
+        let Queue { icons, thumbs } = &mut *q;
+        for list in [icons, thumbs] {
+            list.retain(|r| {
                 self.textures.remove(&r.key);
-            }
+                r.key.is_empty()
+            });
         }
-        *q = keep;
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
         self.frame += 1;
+        // Yeni istekler zaten en önde. Sıra yalnız bekleyen bir öğeye geri kaydırılınca bozulur.
+        if std::mem::take(&mut self.reorder) {
+            let (textures, frame) = (&self.textures, self.frame);
+            self.queue.0.lock().unwrap().defer_thumbs(|r| textures.get(&r.key).is_some_and(|s| s.used + 1 >= frame));
+        }
         while let Ok((key, img)) = self.rx.try_recv() {
             let img = match img {
                 Some(i) => Img::Ready(self.texture_for(ctx, &key, i)),
@@ -316,5 +351,36 @@ impl ImageCache {
             keep
         });
         self.unique_bytes -= freed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(items: &[(&str, bool)]) -> Queue {
+        let mut q = Queue::default();
+        for &(key, icon_only) in items {
+            q.push(Req { key: key.into(), path: PathBuf::new(), size: 16, icon_only });
+        }
+        q
+    }
+
+    fn drain(q: &mut Queue, icons_only: bool) -> Vec<String> {
+        std::iter::from_fn(|| q.pop(icons_only)).map(|r| r.key).collect()
+    }
+
+    #[test]
+    fn thumbnails_do_not_block_icons() {
+        let mut q = queue(&[("i1", true), ("t1", false), ("i2", true), ("t2", false)]);
+        assert_eq!(drain(&mut q, true), ["i2", "i1"]);
+        assert_eq!(drain(&mut q, false), ["t2", "t1"]);
+    }
+
+    #[test]
+    fn off_screen_thumbnails_go_last() {
+        let mut q = queue(&[("a", false), ("b", false), ("c", false), ("d", false)]);
+        q.defer_thumbs(|r| r.key == "a" || r.key == "b");
+        assert_eq!(drain(&mut q, false), ["b", "a", "d", "c"]);
     }
 }
