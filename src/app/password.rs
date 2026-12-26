@@ -23,6 +23,63 @@ fn locked_paths(paths: &[(PathBuf, Vec<FolderLock>)]) -> Vec<usize> {
 }
 
 impl App {
+    fn password_changed(&mut self, ctx: &egui::Context, prompt: &FolderPasswordDialog, outcome: &PasswordOutcome) {
+        self.renaming = None;
+        self.preview = Preview::default();
+        self.reset_subdirs();
+        self.lookups.restart(ctx);
+        self.recent.retain(|path| !outcome.hide_recent.contains(path));
+        for path in outcome.hide_recent.iter().chain([&prompt.folder]) {
+            self.folder_looks.forget(path);
+        }
+        self.toast(crate::i18n::t(if matches!(prompt.mode, FolderPasswordMode::Set) { "Klasör şifresi ayarlandı." } else { "Klasör şifresi kaldırıldı." }), false);
+        ctx.request_repaint();
+    }
+
+    /// Şifre penceresini kapatır. Şifre o sırada konuyor ya da kaldırılıyorsa iş arka planda
+    /// biter, sonucu `poll_late_passwords` işler.
+    pub(super) fn dismiss_password_dialog(&mut self, ctx: &egui::Context) {
+        if !matches!(self.dialog, Dialog::FolderPassword(_)) {
+            return;
+        }
+        let Dialog::FolderPassword(prompt) = std::mem::replace(&mut self.dialog, Dialog::None) else { return };
+        if prompt.result.is_some() && !matches!(prompt.mode, FolderPasswordMode::Open { .. }) {
+            self.late_passwords.push(*prompt);
+            self.relock_all(ctx);
+            self.preview = Preview::default();
+            self.reset_subdirs();
+        }
+    }
+
+    /// Hangi sekmenin kilitlendiği henüz bilinmiyorsa hepsi yeniden sorulur
+    fn relock_all(&mut self, ctx: &egui::Context) {
+        for tab in &mut self.tabs {
+            if tab.is_home() {
+                tab.exit_search(ctx);
+            } else {
+                tab.relock();
+            }
+        }
+    }
+
+    pub(super) fn poll_late_passwords(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        for prompt in std::mem::take(&mut self.late_passwords) {
+            let Some(rx) = &prompt.result else { continue };
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => self.late_passwords.push(prompt),
+                Ok(Ok(outcome)) if outcome.valid => {
+                    // Kilit yazılmadan önce açılan sekme şifre sorulmadan okunmuş olabilir
+                    self.relock_all(ctx);
+                    self.password_changed(ctx, &prompt, &outcome);
+                }
+                Ok(Ok(_)) => self.toast(crate::i18n::t("Şifre yanlış."), true),
+                Ok(Err(e)) => self.toast(crate::i18n::tf("Klasör şifresi işlemi başarısız: {}", &[&e]), true),
+                Err(e) => self.toast(crate::i18n::tf("Klasör şifresi işlemi başarısız: {}", &[&e]), true),
+            }
+        }
+    }
+
     pub(super) fn folder_password_dialog(&mut self, ctx: &egui::Context, mut prompt: FolderPasswordDialog) {
         use crate::i18n::{t, tf};
 
@@ -48,16 +105,7 @@ impl App {
                                     tab.exit_search(ctx);
                                 }
                             }
-                            self.renaming = None;
-                            self.preview = Preview::default();
-                            self.reset_subdirs();
-                            self.lookups.restart(ctx);
-                            self.recent.retain(|path| !outcome.hide_recent.contains(path));
-                            for path in outcome.hide_recent.iter().chain([&prompt.folder]) {
-                                self.folder_looks.forget(path);
-                            }
-                            self.toast(t(if matches!(prompt.mode, FolderPasswordMode::Set) { "Klasör şifresi ayarlandı." } else { "Klasör şifresi kaldırıldı." }), false);
-                            ctx.request_repaint();
+                            self.password_changed(ctx, &prompt, &outcome);
                         }
                     }
                     return;

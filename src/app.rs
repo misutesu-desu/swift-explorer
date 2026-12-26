@@ -275,6 +275,8 @@ pub struct App {
     jobs: Vec<Arc<Job>>,
     dir_sizes: Arc<Mutex<HashMap<PathBuf, u64>>>,
     dialog: Dialog,
+    /// Pencere gizlenirken süren şifre koyma ve kaldırma işleri
+    late_passwords: Vec<FolderPasswordDialog>,
     lookups: Lookups,
     address_edit: Option<String>,
     address_focus: bool,
@@ -445,6 +447,7 @@ impl App {
             jobs: vec![],
             dir_sizes: Arc::new(Mutex::new(HashMap::new())),
             dialog: Dialog::None,
+            late_passwords: vec![],
             lookups: Lookups::default(),
             address_edit: None,
             address_focus: false,
@@ -573,9 +576,7 @@ impl App {
         self.parked = true;
         self.renaming = None;
         self.quick_look = false;
-        if matches!(self.dialog, Dialog::FolderPassword(_)) {
-            self.dialog = Dialog::None;
-        }
+        self.dismiss_password_dialog(&self.ctx.clone());
         self.lookups.clear();
         for tab in &mut self.tabs {
             // Yolu sorulurken gizlenen sekme de sonraki açılışta baştan sorulsun
@@ -594,9 +595,7 @@ impl App {
         self.revealed = false;
         self.frames = 0;
         self.started = Instant::now();
-        if matches!(self.dialog, Dialog::FolderPassword(_)) {
-            self.dialog = Dialog::None;
-        }
+        self.dismiss_password_dialog(&self.ctx.clone());
         if let Some(p) = start.map(|p| normalize(&p)) {
             match self.tabs.iter().position(|t| t.path == p) {
                 Some(i) => {
@@ -702,6 +701,7 @@ impl eframe::App for App {
         }
         self.poll_subdirs();
         if !self.parked {
+            self.poll_late_passwords(ctx);
             self.poll_lookups(ctx);
         }
         for t in &mut self.tabs {
@@ -949,7 +949,7 @@ mod tests {
         settle(app);
     }
 
-    fn submit_folder_password(app: &mut App, password: &str) {
+    fn enter_folder_password(app: &mut App, password: &str) {
         let ctx = app.ctx.clone();
         let Dialog::FolderPassword(prompt) = &mut app.dialog else { panic!("password prompt is missing") };
         prompt.password = password.into();
@@ -958,6 +958,11 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| app.dialogs(ctx, &mut Vec::new()));
+    }
+
+    fn submit_folder_password(app: &mut App, password: &str) {
+        let ctx = app.ctx.clone();
+        enter_folder_password(app, password);
         let Dialog::FolderPassword(prompt) = &mut app.dialog else { panic!("password prompt closed before validation") };
         let result = prompt.result.take().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1088,6 +1093,30 @@ mod tests {
         apply(&mut app, Action::CloseTab(1));
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.tab().path, locked);
+
+        // Şifre konurken pencere gizlenirse klasör yine kilitlenir
+        apply(&mut app, Action::Navigate(late.clone()));
+        assert!(!app.tab().is_lazy());
+        app.recent = vec![late.clone(), root.clone()];
+        apply(&mut app, Action::FolderPassword(late.clone()));
+        let Dialog::FolderPassword(prompt) = &mut app.dialog else { panic!("password setup is missing") };
+        prompt.confirmation = "folder password".into();
+        enter_folder_password(&mut app, "folder password");
+        let ctx = app.ctx.clone();
+        app.dismiss_password_dialog(&ctx);
+        assert!(matches!(app.dialog, Dialog::None));
+        assert!(app.tab().is_lazy() && app.tab().entries.is_empty());
+        let started = Instant::now();
+        while !app.late_passwords.is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(1));
+            app.poll_late_passwords(&ctx);
+        }
+        assert!(folder_lock::own_lock(&late).unwrap().is_some());
+        assert!(app.tab().is_lazy());
+        assert_eq!(app.recent, [root.clone()]);
+        apply(&mut app, Action::LoadTab);
+        assert!(matches!(app.dialog, Dialog::FolderPassword(_)));
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }
