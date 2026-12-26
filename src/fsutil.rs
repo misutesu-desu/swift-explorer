@@ -1119,7 +1119,7 @@ pub fn spawn_transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool, decisions: i
     let (job, j) = transfer_job(verb, &items, &dest, cut);
     let decisions = decisions.into();
     thread::spawn(move || {
-        transfer(&j, items, &decisions, false, &ctx);
+        transfer(&j, items, &decisions, Pass::New, &ctx);
         j.finish();
         ctx.request_repaint();
     });
@@ -1133,9 +1133,16 @@ fn transfer_job(verb: &str, items: &[(PathBuf, PathBuf)], dest: &Path, cut: bool
     (job.clone(), job)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pass {
+    New,
+    Undo,
+    Redo,
+}
+
 /// Her öğeyi verilen yola taşır, taşımayı geri almak ve yinelemek için. Yol doluysa öğe
 /// "- Kopya" ekiyle yanına konur.
-pub fn spawn_moves(pairs: Vec<(PathBuf, PathBuf)>, ctx: egui::Context) -> Arc<Job> {
+pub fn spawn_moves(pairs: Vec<(PathBuf, PathBuf)>, pass: Pass, ctx: egui::Context) -> Arc<Job> {
     let dest = pairs.first().map(|(_, to)| dest_of(to)).unwrap_or_default();
     let (job, j) = transfer_job(crate::i18n::t("Taşınıyor"), &pairs, &dest, true);
     thread::spawn(move || {
@@ -1150,17 +1157,33 @@ pub fn spawn_moves(pairs: Vec<(PathBuf, PathBuf)>, ctx: egui::Context) -> Arc<Jo
                 j.err(format!("{}: {e}", dir.display()));
             }
         }
-        transfer(&j, pairs, &Conflict::KeepBoth.into(), true, &ctx);
+        transfer(&j, pairs, &Conflict::KeepBoth.into(), pass, &ctx);
         j.finish();
         ctx.request_repaint();
     });
     job
 }
 
-/// `items`: kaynak ve istenen hedef yolu. `exact`: kilitli öğe yeniden denenirken de adı korunur.
-fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exact: bool, ctx: &egui::Context) {
+/// Taşınırken kaynakta dosya kaldıysa klasör şifresi iki yerde de durur. Geri alırken hedefteki
+/// silinir, yinelerken kaynaktaki yerinde bırakılıp yeniden kopyalanır.
+fn move_marker(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::read(to).is_ok_and(|there| fs::read(from).is_ok_and(|here| here == there)) {
+        return fs::remove_file(from);
+    }
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(already_exists(to));
+    }
+    fs::copy(from, to)?;
+    let dir = from.parent().unwrap_or(from);
+    let empty = fs::read_dir(dir)?.all(|e| e.is_ok_and(|e| crate::folder_lock::is_marker(&e.path())));
+    if empty { fs::remove_file(from) } else { Ok(()) }
+}
+
+/// `items`: kaynak ve istenen hedef yolu. Geri alırken ve yinelerken kilitli öğe yeniden
+/// denense de adı korunur.
+fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, pass: Pass, ctx: &egui::Context) {
     let cut = j.cut;
-    let retry = |dst: &Path| if exact { Retry::Move { to: dst.to_path_buf() } } else { Retry::Transfer { dest: dest_of(dst), cut } };
+    let retry = |dst: &Path| if pass != Pass::New { Retry::Move { to: dst.to_path_buf() } } else { Retry::Transfer { dest: dest_of(dst), cut } };
     let mut plan = Planner {
         job: j,
         decisions,
@@ -1176,6 +1199,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
     let mut same_dirs: HashMap<(PathBuf, PathBuf), bool> = HashMap::new();
     let mut checks = 0;
     let mut moved: Vec<(usize, (PathBuf, PathBuf))> = Vec::new();
+    let mut markers = Vec::new();
     for (item, (s, wanted)) in items.into_iter().enumerate() {
         let (Some(parent), Some(dest), Some(name)) = (s.parent(), wanted.parent(), s.file_name()) else { continue };
         if !dests.contains(dest) {
@@ -1191,6 +1215,10 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
             .entry((parent.to_path_buf(), dest.to_path_buf()))
             .or_insert_with(|| parent == dest || crate::win::same_file(parent, dest));
         if cut && same_dir {
+            continue;
+        }
+        if crate::folder_lock::is_marker(&s) && (pass == Pass::Redo || pass == Pass::Undo && fs::symlink_metadata(&wanted).is_ok()) {
+            markers.push((item, (s, wanted)));
             continue;
         }
         let is_dir = s.is_dir();
@@ -1323,6 +1351,13 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
             }
         }
         moved.extend(at.created.into_iter().map(|p| (at.item, p)));
+    }
+    // Kaynakta dosya kalıp kalmadığı ancak burada belli
+    for (item, (from, to)) in markers {
+        match move_marker(&from, &to) {
+            Ok(()) => moved.push((item, (from, to))),
+            Err(e) => j.err(format!("{}: {e}", from.display())),
+        }
     }
     // Yeniden adlandırılanlar kopyalananlardan önce biter, geri alma ise işteki sıraya güvenir
     moved.sort_by_key(|(item, _)| *item);
@@ -1954,7 +1989,7 @@ mod tests {
         // Kaynak klasör artık yok ve öğe hedefte başka ad almış
         let pair = (root.join("from/a.txt"), root.join("to/a - Kopya.txt"));
         let moves = |from: &PathBuf, to: &PathBuf| {
-            let job = spawn_moves(vec![(from.clone(), to.clone())], egui::Context::default());
+            let job = spawn_moves(vec![(from.clone(), to.clone())], Pass::Undo, egui::Context::default());
             while !job.finished.load(Relaxed) {
                 thread::sleep(Duration::from_millis(5));
             }
@@ -2161,7 +2196,7 @@ mod tests {
         let pairs = vec![(root.join(written), root.join("b/foo/sub")), (root.join("to/foo"), root.join("a/foo"))];
         put(root.join("to/foo/sub/y"), "s");
         put(root.join("b/foo/sub/eski"), "e");
-        let job = spawn_moves(pairs, egui::Context::default());
+        let job = spawn_moves(pairs, Pass::Undo, egui::Context::default());
         wait(&job);
         assert_eq!(*job.errors.lock().unwrap(), Vec::<String>::new());
         assert!(!root.join("to/foo").exists() && !root.join("a/foo/sub").exists());
@@ -2229,8 +2264,21 @@ mod tests {
         put(src.join(crate::folder_lock::FILE_NAME), "kilit");
         put(root.join("to/p/keep"), "eski");
         let each = [(src.join("keep"), Conflict::Skip)].into_iter().collect();
-        wait(&spawn_transfer(vec![src.clone()], root.join("to"), true, Decisions { each, other: Conflict::KeepBoth }, egui::Context::default()));
-        assert!(src.join("keep").exists() && src.join(crate::folder_lock::FILE_NAME).exists() && !src.join("go").exists());
+        let job = spawn_transfer(vec![src.clone()], root.join("to"), true, Decisions { each, other: Conflict::KeepBoth }, egui::Context::default());
+        wait(&job);
+        let locked = |dir: &Path| dir.join(crate::folder_lock::FILE_NAME).exists();
+        let to = root.join("to/p");
+        assert!(src.join("keep").exists() && locked(&src) && !src.join("go").exists());
+        // Geri alınca hedefin kilidi kalkar, yineleyince iki taraf da kilitlidir
+        let mut pairs = job.pairs.lock().unwrap().clone();
+        assert!(locked(&to));
+        for pass in [Pass::Undo, Pass::Redo] {
+            let job = spawn_moves(pairs.into_iter().map(|(a, b)| if pass == Pass::Undo { (b, a) } else { (a, b) }).collect(), pass, egui::Context::default());
+            wait(&job);
+            assert!(job.errors.lock().unwrap().is_empty());
+            assert!(locked(&src) && locked(&to) == (pass == Pass::Redo) && src.join("go").exists() == (pass == Pass::Undo));
+            pairs = job.pairs.lock().unwrap().iter().cloned().map(|(a, b)| if pass == Pass::Undo { (b, a) } else { (a, b) }).collect();
+        }
         fs::remove_file(root.join("to/p/keep")).unwrap();
         wait(&spawn_transfer(vec![src.clone()], root.join("to"), true, Conflict::KeepBoth, egui::Context::default()));
         assert!(!src.exists());

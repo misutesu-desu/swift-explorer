@@ -195,7 +195,7 @@ impl App {
         if let Some((from, _)) = moves.first() {
             match self.undo.waiting(from) {
                 Some(redo) => self.run_history(redo),
-                None => self.push_job(fsutil::spawn_moves(moves, self.ctx.clone()), false),
+                None => self.push_job(fsutil::spawn_moves(moves, fsutil::Pass::Redo, self.ctx.clone()), false),
             }
         }
         for kind in kinds {
@@ -375,7 +375,8 @@ impl App {
                 self.background(work, |app, r| app.history_renamed(step, r));
                 return;
             }
-            UndoOp::Moved(pairs) => fsutil::spawn_moves(if redo { pairs.clone() } else { swapped(pairs.clone()) }, ctx),
+            UndoOp::Moved(pairs) if redo => fsutil::spawn_moves(pairs.clone(), fsutil::Pass::Redo, ctx),
+            UndoOp::Moved(pairs) => fsutil::spawn_moves(swapped(pairs.clone()), fsutil::Pass::Undo, ctx),
             UndoOp::Created(p) if redo => fsutil::spawn_restore(vec![p.clone()], ctx),
             UndoOp::Created(p) => fsutil::spawn_delete(vec![p.clone()], false, ctx),
             UndoOp::Copied(paths) if redo => fsutil::spawn_restore(paths.clone(), ctx),
@@ -508,11 +509,11 @@ mod tests {
         let mut pairs = wait(fsutil::spawn_transfer(vec![root.join("a/foo"), root.join("b/foo")], root.join("to"), true, Conflict::KeepBoth, ctx.clone()));
         for _ in 0..2 {
             assert_eq!(std::fs::read_dir(root.join("to/foo")).unwrap().count(), 3);
-            pairs = swapped(wait(fsutil::spawn_moves(swapped(pairs), ctx.clone())));
+            pairs = swapped(wait(fsutil::spawn_moves(swapped(pairs), fsutil::Pass::Undo, ctx.clone())));
             assert_eq!([read("a/foo/x"), read("b/foo/x"), read("b/foo/y")], ["a", "b", "y"]);
             assert_eq!(std::fs::read_dir(root.join("a/foo")).unwrap().count(), 1);
             assert!(!root.join("to/foo").exists());
-            pairs = wait(fsutil::spawn_moves(pairs, ctx.clone()));
+            pairs = wait(fsutil::spawn_moves(pairs, fsutil::Pass::Redo, ctx.clone()));
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
