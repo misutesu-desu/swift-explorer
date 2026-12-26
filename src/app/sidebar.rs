@@ -35,7 +35,79 @@ fn read_subdirs(dir: PathBuf, hidden: bool) -> Subdirs {
     Subdirs { locked: locks.is_ok_and(|l| !l.is_empty()), dir, hidden, dirs }
 }
 
+/// Sürüklenen dosya kapalı düğümün üzerinde bu kadar durunca düğüm açılır
+const SPRING_DELAY: Duration = Duration::from_millis(700);
+
+/// Dosya sürüklenirken ağaçta beklenen ve açılan düğümler
+#[derive(Default)]
+pub(super) struct TreeDrag {
+    /// Bu karede imlecin altında çizilen kapalı düğüm
+    under: Option<PathBuf>,
+    over: Option<(PathBuf, Instant)>,
+    /// Süresi dolan düğüm. Alt klasörleri okunana kadar açılmaz, imleç ayrılana kadar yeniden sorulmaz.
+    asked: Option<PathBuf>,
+    opened: Vec<PathBuf>,
+}
+
+impl TreeDrag {
+    /// Süresi yeni dolan düğüm
+    fn hover(&mut self, node: Option<PathBuf>, now: Instant) -> Option<PathBuf> {
+        if self.over.as_ref().map(|(p, _)| p) != node.as_ref() {
+            self.over = node.map(|p| (p, now));
+            self.asked = None;
+        }
+        let (p, since) = self.over.as_ref()?;
+        if self.asked.is_some() || now.duration_since(*since) < SPRING_DELAY {
+            return None;
+        }
+        self.asked = Some(p.clone());
+        self.asked.clone()
+    }
+
+    /// Düğümün okuması bitti: beklenen oysa ve içi gösterilebiliyorsa açılır
+    fn answer(&mut self, dir: &Path, has_children: bool) -> bool {
+        let open = has_children && self.asked.as_deref() == Some(dir);
+        if open {
+            self.opened.push(dir.to_path_buf());
+        }
+        open
+    }
+
+    /// Sürükleme bitti. Dönüş: geri kapanacak düğümler, dosyalar bir yere bırakıldıysa boş
+    fn end(&mut self, dropped: bool) -> Vec<PathBuf> {
+        let opened = std::mem::take(self).opened;
+        if dropped { vec![] } else { opened }
+    }
+}
+
 impl App {
+    fn note_tree_hover(&mut self, r: &egui::Response, path: &Path, open: bool) {
+        if !open && r.dnd_hover_payload::<DragPaths>().is_some() {
+            self.tree_drag.under = Some(path.to_path_buf());
+        }
+    }
+
+    /// Her karenin sonunda çağrılır; bırakmanın eylemi liste ve ağaç çizildikten sonra belli olur
+    pub(super) fn follow_tree_drag(&mut self, ctx: &egui::Context, actions: &[Action]) {
+        let under = self.tree_drag.under.take();
+        let dropped = actions.iter().any(|a| matches!(a, Action::DropPaths { .. }));
+        if dropped || !DragAndDrop::has_payload_of_type::<DragPaths>(ctx) {
+            for p in self.tree_drag.end(dropped) {
+                self.tree_open.remove(&p);
+            }
+            return;
+        }
+        let Some(p) = self.tree_drag.hover(under, Instant::now()) else { return };
+        if crate::tab::is_virtual(&p) {
+            self.tree_drag.answer(&p, true);
+            self.tree_open.insert(p);
+        } else {
+            // Önbellek kilitli klasörü boş klasörden ayırmaz, şifresi okurken denetlensin
+            self.subdirs.remove(&p);
+            self.subdirs_cached(&p);
+        }
+    }
+
     /// Alt klasörler; henüz okunmadıysa okumayı başlatır ve şimdilik boş döner
     pub(super) fn subdirs_cached(&mut self, dir: &Path) -> Arc<[PathBuf]> {
         if let Some(v) = self.subdirs.get(dir) {
@@ -60,6 +132,10 @@ impl App {
                 if expanded && matches!(self.dialog, Dialog::None) {
                     self.apply(Action::Navigate(read.dir.clone()));
                 }
+            }
+            // Kilitli, boş ya da okunamayan klasörün listesi boş gelir, düğüm kapalı kalır
+            if self.tree_drag.answer(&read.dir, !read.dirs.is_empty()) {
+                self.tree_open.insert(read.dir.clone());
             }
             // Gizli öğe ayarı bu arada değiştiyse sonuç eskidir; bir sonraki istekte yeniden okunur
             if read.hidden == self.show_hidden {
@@ -135,6 +211,7 @@ impl App {
             actions.push(Action::NewTab(path.to_path_buf()));
         }
         drop_target(ui, &r, path, accent, actions);
+        self.note_tree_hover(&r, path, open);
         let p = path.to_path_buf();
         r.on_hover_text(path.display().to_string()).context_menu(|ui| {
             if ui.button(crate::i18n::t("Aç")).clicked() {
@@ -235,6 +312,7 @@ impl App {
             let pc = PathBuf::from(THIS_PC);
             let open = self.tree_open.contains(&pc);
             let (r, toggled) = self.nav_row(ui, 0, Some(open), &pc, crate::i18n::t("Bu bilgisayar"), current == pc, false);
+            self.note_tree_hover(&r, &pc, open);
             if toggled || r.double_clicked() {
                 if open {
                     self.tree_open.remove(&pc);
@@ -282,6 +360,50 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_opens_a_tree_node_after_a_pause() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+        let mut d = TreeDrag::default();
+        assert_eq!(d.hover(Some(a.clone()), at(0)), None);
+        assert_eq!(d.hover(Some(a.clone()), at(699)), None);
+        // Başka düğüme geçince ya da ağaçtan çıkınca süre baştan başlar
+        assert_eq!(d.hover(Some(b.clone()), at(700)), None);
+        assert_eq!(d.hover(None, at(1300)), None);
+        assert_eq!(d.hover(Some(b.clone()), at(1400)), None);
+        assert_eq!(d.hover(Some(b.clone()), at(2099)), None);
+        assert_eq!(d.hover(Some(b.clone()), at(2100)), Some(b.clone()));
+        assert_eq!(d.hover(Some(b.clone()), at(9000)), None);
+        assert!(!d.answer(&a, true));
+        assert!(d.answer(&b, true));
+        assert_eq!(d.end(false), [b.clone()]);
+        assert!(d.end(false).is_empty());
+    }
+
+    #[test]
+    fn dragging_keeps_locked_nodes_closed_and_dropped_ones_open() {
+        let t0 = Instant::now();
+        let later = t0 + SPRING_DELAY;
+        let a = PathBuf::from("a");
+        let mut d = TreeDrag::default();
+        d.hover(Some(a.clone()), t0);
+        assert_eq!(d.hover(Some(a.clone()), later), Some(a.clone()));
+        assert!(!d.answer(&a, false));
+        assert!(d.hover(Some(a.clone()), later + SPRING_DELAY).is_none());
+        assert!(d.end(false).is_empty());
+
+        d.hover(Some(a.clone()), t0);
+        d.hover(Some(a.clone()), later);
+        assert!(d.answer(&a, true));
+        assert!(d.end(true).is_empty());
+        // Okuma sürükleme bittikten sonra gelirse düğüm açılmaz
+        d.hover(Some(a.clone()), t0);
+        d.hover(Some(a.clone()), later);
+        d.end(false);
+        assert!(!d.answer(&a, true));
+    }
 
     #[test]
     fn locked_folder_lists_no_subdirs() {

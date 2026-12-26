@@ -266,6 +266,7 @@ pub struct App {
     tree_open: std::collections::HashSet<PathBuf>,
     /// Okuyla az önce açılan düğüm; kilitli çıkarsa kapanır ve şifresi sorulur
     tree_expanded: Option<PathBuf>,
+    tree_drag: TreeDrag,
     drives: Arc<Mutex<Vec<DriveInfo>>>,
     drives_refreshed: Instant,
     clipboard: Option<(Vec<PathBuf>, bool)>,
@@ -436,6 +437,7 @@ impl App {
             known: known_folders(),
             tree_open: Default::default(),
             tree_expanded: None,
+            tree_drag: TreeDrag::default(),
             drives: Arc::new(Mutex::new(vec![])),
             drives_refreshed: Instant::now(),
             clipboard: None,
@@ -874,6 +876,7 @@ impl eframe::App for App {
             }
         }
 
+        self.follow_tree_drag(ctx, &actions);
         for a in actions {
             self.apply(a);
         }
