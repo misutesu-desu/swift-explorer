@@ -419,7 +419,7 @@ impl App {
             Action::System(_) => {}
             Action::CalcSize => {
                 let mut dirs: Vec<PathBuf> = self.tab().selected_entries().iter().filter(|e| e.is_dir).map(|e| e.path.clone()).collect();
-                if dirs.is_empty() {
+                if dirs.is_empty() && !self.tab().is_leaving() {
                     let t = self.tab();
                     dirs = t.view.iter().map(|&i| &t.entries[i]).filter(|e| e.is_dir).map(|e| e.path.clone()).collect();
                 }

@@ -59,6 +59,15 @@ impl Visit {
     }
 }
 
+/// Yeni liste gelene kadar önceki klasörün listesi en fazla bu kadar ekranda kalır
+const LEAVE_TIME: Duration = Duration::from_millis(100);
+
+/// `path` değişti ama ekranda hâlâ önceki yerin içeriği var
+struct Leaving {
+    from: PathBuf,
+    until: Instant,
+}
+
 pub struct Tab {
     pub path: PathBuf,
     pub entries: Vec<Entry>,
@@ -79,6 +88,7 @@ pub struct Tab {
     pub forward: Vec<Visit>,
     /// Klasörün yükleme bitince geri gelecek hâli
     restore: Option<Visit>,
+    leaving: Option<Leaving>,
     pub filter: String,
     /// Kayıtlı ama henüz okunmamış sekme
     lazy: bool,
@@ -157,6 +167,7 @@ impl Tab {
             back: vec![],
             forward: vec![],
             restore: None,
+            leaving: None,
             filter: String::new(),
             loader: None,
             progressive: true,
@@ -240,6 +251,24 @@ impl Tab {
         !self.is_home() || self.search.is_some()
     }
 
+    /// Listedeki öğeler `path` klasörünün değil, onlara eylem uygulanamaz
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.is_some()
+    }
+
+    fn shown(&self) -> &Path {
+        self.leaving.as_ref().map_or(&self.path, |l| &l.from)
+    }
+
+    /// Ekranda dosya listesi var; `lists_files` gidilen yeri, bu görüneni söyler
+    pub fn shows_files(&self) -> bool {
+        self.search.is_some() || !is_virtual(self.shown())
+    }
+
+    pub fn shows_pc(&self) -> bool {
+        self.shown().as_os_str() == THIS_PC
+    }
+
     pub fn is_loading(&self) -> bool {
         self.loader.is_some()
     }
@@ -297,25 +326,20 @@ impl Tab {
 
     fn open(&mut self, visit: Visit, ctx: &egui::Context) {
         self.cancel_search();
+        // Arka arkaya gezinirken süre uzamaz, ekranda hep ilk ayrılınan klasör kalır
+        let leaving = self.leaving.take().or_else(|| {
+            (!self.lazy).then(|| Leaving { from: std::mem::take(&mut self.path), until: Instant::now() + LEAVE_TIME })
+        });
         self.lazy = false;
         self.load_requested = false;
         self.folder_access.clear();
         self.path = visit.path.clone();
         self.filter.clear();
-        self.entries.clear();
-        self.pending.clear();
-        self.view.clear();
-        self.selection.clear();
-        self.cursor = None;
-        self.anchor = None;
         self.error = None;
-        self.groups.clear();
-        self.collapsed_groups = visit.collapsed_groups.clone();
         self.restore = Some(visit);
-        self.scroll = 0.0;
-        self.restore_scroll = Some(0.0);
         self.cursor_path = None;
         if self.is_home() {
+            self.clear_list();
             self.loader = None;
             self.restore = None;
             self.watcher = None;
@@ -324,10 +348,29 @@ impl Tab {
             self.load_time = None;
             return;
         }
+        self.leaving = leaving;
+        if self.leaving.is_none() {
+            self.clear_list();
+        }
         self.free_space = None;
         self.refresh_free_space(ctx);
         self.load(true, ctx);
         self.watch(ctx);
+    }
+
+    /// Önceki klasörün listesini bırakır, görünümü yeni klasöre hazırlar
+    fn clear_list(&mut self) {
+        self.leaving = None;
+        self.entries.clear();
+        self.view.clear();
+        self.groups.clear();
+        self.selection.clear();
+        self.cursor = None;
+        self.anchor = None;
+        self.collapsed_groups = self.restore.as_ref().map(|v| v.collapsed_groups.clone()).unwrap_or_default();
+        self.scroll = 0.0;
+        self.restore_scroll = Some(0.0);
+        self.view_dirty = true;
     }
 
     pub fn go_back(&mut self, ctx: &egui::Context) {
@@ -376,8 +419,9 @@ impl Tab {
         if self.is_home() || self.lazy {
             return;
         }
-        self.progressive = progressive;
-        if progressive {
+        // Önceki klasörün listesi yeni klasörün yenilenmiş hâli sayılmasın
+        self.progressive = progressive || self.is_leaving();
+        if progressive && !self.is_leaving() {
             self.entries.clear();
             self.selection.clear();
             self.cursor = None;
@@ -418,6 +462,7 @@ impl Tab {
         }
         self.cancel_search();
         self.loader = None;
+        self.leaving = None;
         self.entries.clear();
         self.selection.clear();
         self.cursor = None;
@@ -499,11 +544,14 @@ impl Tab {
             self.free_rx = None;
         }
         let mut finished = false;
-        if let Some(rx) = &self.loader {
+        if let Some(rx) = self.loader.take() {
             loop {
                 match rx.try_recv() {
                     Ok(LoadMsg::Batch(v)) => {
                         if self.progressive {
+                            if self.is_leaving() {
+                                self.clear_list();
+                            }
                             self.entries.extend(v);
                             self.view_dirty = true;
                         } else {
@@ -526,9 +574,19 @@ impl Tab {
                     }
                 }
             }
+            if !finished {
+                self.loader = Some(rx);
+            }
+        }
+        if let Some(l) = &self.leaving {
+            let left = l.until.saturating_duration_since(Instant::now());
+            if finished || left.is_zero() {
+                self.clear_list();
+            } else {
+                ctx.request_repaint_after(left);
+            }
         }
         if finished {
-            self.loader = None;
             self.load_time = Some(self.load_started.elapsed());
             if !self.progressive && self.error.is_none() {
                 let new = std::mem::take(&mut self.pending);
@@ -596,6 +654,9 @@ impl Tab {
     }
 
     pub fn rebuild_view(&mut self, key: SortKey, asc: bool, show_hidden: bool, group_by_date: bool) {
+        if self.is_leaving() {
+            return;
+        }
         let pat = Pattern::new(&self.filter);
         let ext = self.search.as_ref().and_then(|s| s.ext.as_deref());
         let entries = &self.entries;
@@ -657,6 +718,9 @@ impl Tab {
     }
 
     pub fn selected_entries(&self) -> Vec<&Entry> {
+        if self.is_leaving() {
+            return vec![];
+        }
         let mut v: Vec<&Entry> = self.view.iter().filter(|i| self.selection.contains(i)).map(|&i| &self.entries[i]).collect();
         if v.is_empty() {
             if let Some(e) = self.cursor.and_then(|c| self.entries.get(c)) {
@@ -725,9 +789,9 @@ mod tests {
         t.collapsed_groups.insert("Dün".into());
 
         t.navigate(root.join("alt"), true, &ctx);
+        settle(&mut t, &ctx);
         assert_eq!(t.restore_scroll, Some(0.0));
         assert!(t.collapsed_groups.is_empty());
-        settle(&mut t, &ctx);
         // Araya giren dosya sıraları kaydırsa da aynı adlar seçilir
         std::fs::write(root.join("0.txt"), b"x").unwrap();
         std::fs::remove_file(root.join("a.txt")).unwrap();
@@ -757,6 +821,40 @@ mod tests {
         assert_eq!(t.path, root);
         assert_eq!(t.selection, HashSet::from([index(&t, "c.txt")]));
         drop(t);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn previous_list_stays_visible_but_inert() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-leaving-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("alt")).unwrap();
+        std::fs::write(root.join("a.txt"), b"x").unwrap();
+        let ctx = egui::Context::default();
+        let mut t = Tab::new(root.clone(), &ctx);
+        settle(&mut t, &ctx);
+        t.select_only(index(&t, "a.txt"));
+        assert_eq!(t.selected_paths(), [root.join("a.txt")]);
+
+        t.navigate(root.join("alt"), true, &ctx);
+        // Cevap vermeyen bir ağ klasörü gibi
+        let (tx, rx) = channel();
+        t.loader = Some(rx);
+        t.poll(&ctx);
+        t.rebuild_view(SortKey::Size, true, true, false);
+        assert!(t.is_leaving());
+        assert_eq!(t.view.len(), 2);
+        assert!(t.selected_paths().is_empty());
+
+        // İkinci gezinme süreyi baştan başlatmaz
+        let until = t.leaving.as_ref().unwrap().until;
+        t.navigate(root.join("yok"), true, &ctx);
+        assert_eq!(t.leaving.as_ref().unwrap().until, until);
+        t.leaving.as_mut().unwrap().until = Instant::now();
+        let (_keep, rx) = channel();
+        t.loader = Some(rx);
+        t.poll(&ctx);
+        assert!(!t.is_leaving() && t.is_loading() && t.entries.is_empty() && t.view.is_empty());
+        drop((tx, t));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

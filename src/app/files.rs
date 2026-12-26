@@ -128,6 +128,19 @@ impl App {
     }
 
     pub(super) fn pane(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if !self.tabs[self.active].is_leaving() {
+            return self.pane_content(ui, actions);
+        }
+        // Ekrandaki liste bir önceki klasörün: çizilir ama ondan gelen eylem, sürükleme ve menü
+        // düşer. Üstüne konan katman da basılan düğmenin yeni listede bırakılmasını tıklama saymaz.
+        let wanted = self.shell_wanted;
+        self.pane_content(ui, &mut Vec::new());
+        self.shell_wanted = wanted;
+        self.marquee = None;
+        ui.interact(ui.max_rect(), ui.id().with("leaving"), Sense::click_and_drag());
+    }
+
+    fn pane_content(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let t = &self.tabs[self.active];
         if t.is_lazy() {
             ui.vertical_centered(|ui| {
@@ -136,9 +149,9 @@ impl App {
                     actions.push(Action::LoadTab);
                 }
             });
-        } else if t.lists_files() {
+        } else if t.shows_files() {
             self.file_area(ui, actions);
-        } else if t.is_pc() {
+        } else if t.shows_pc() {
             self.pc_page(ui, actions);
         } else {
             self.home_page(ui, actions);
