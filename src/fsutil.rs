@@ -313,19 +313,27 @@ pub fn spawn_load(path: PathBuf, ctx: egui::Context) -> Receiver<LoadMsg> {
 }
 
 /// Açılışta, pencere ve GPU hazırlanırken başlatılan dizin okuması
-static PREFETCH: Mutex<Option<(PathBuf, Receiver<LoadMsg>)>> = Mutex::new(None);
+static PREFETCH: Mutex<Prefetch> = Mutex::new(Prefetch::Empty);
+
+enum Prefetch {
+    Empty,
+    Reading(PathBuf, Receiver<LoadMsg>),
+    /// Arayüz ilk klasörünü istedi; bundan sonra gelen ön okuma eskimiş liste bırakırdı
+    Closed,
+}
 
 /// İlk sekmenin klasörünü pencere beklenmeden okumaya başlar; `spawn_load` aynı
 /// yol için çağrılınca bu sonuç kullanılır.
 pub fn prefetch(path: PathBuf) {
-    let rx = spawn_load_with(path.clone(), crate::images::repaint);
-    *PREFETCH.lock().unwrap() = Some((path, rx));
+    let mut slot = PREFETCH.lock().unwrap();
+    if matches!(*slot, Prefetch::Empty) {
+        *slot = Prefetch::Reading(path.clone(), spawn_load_with(path, crate::images::repaint));
+    }
 }
 
 fn take_prefetch(path: &Path) -> Option<Receiver<LoadMsg>> {
-    let mut slot = PREFETCH.lock().unwrap();
-    match slot.take() {
-        Some((p, rx)) if p == path => Some(rx),
+    match std::mem::replace(&mut *PREFETCH.lock().unwrap(), Prefetch::Closed) {
+        Prefetch::Reading(p, rx) if p == path => Some(rx),
         _ => None, // başka bir yere gidildi; eski sonuç atılır
     }
 }

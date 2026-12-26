@@ -168,15 +168,14 @@ pub(super) fn spawn_update_checker(enabled: Option<Arc<AtomicBool>>, last_check:
 /// Açılacak sekmeler ve etkin olanın sırası
 pub(super) fn startup_tabs(cfg: &Config, start: Option<PathBuf>) -> (Vec<PathBuf>, usize) {
     // Bir klasörle başlatıldıysa (ör. "Birlikte aç", Ctrl+N) yalnızca onu aç
-    if let Some(s) = start.filter(|p| crate::tab::is_virtual(p) || p.is_dir()) {
+    if let Some(s) = start {
         return (vec![s], 0);
     }
-    let paths: Vec<PathBuf> = cfg.tabs.iter().filter(|p| crate::tab::is_virtual(p) || p.is_dir()).cloned().collect();
-    if paths.is_empty() {
+    if cfg.tabs.is_empty() {
         return (vec![PathBuf::new()], 0); // Giriş
     }
-    let active = cfg.active.min(paths.len() - 1);
-    (paths, active)
+    // Yolların varlığı burada sorulmaz: kapalı bir ağ klasörü pencereyi bekletmesin, sekmesi de kaybolmasın
+    (cfg.tabs.clone(), cfg.active.min(cfg.tabs.len() - 1))
 }
 
 /// Uygulama silinmeden önce kaldırma betiği çağırır: klasörler yine eski uygulamada açılır,
@@ -195,16 +194,22 @@ pub fn prefetch_startup(start: Option<PathBuf>) {
     crate::images::start();
     let cfg = load_config();
     let (paths, active) = startup_tabs(&cfg, start);
-    let dir = paths.get(active)
-        .filter(|p| !crate::tab::is_virtual(p) && folder_lock::required(p).is_ok_and(|locks| locks.is_empty()))
-        .map(|p| normalize(p));
-    if let Some(d) = &dir {
-        fsutil::prefetch(d.clone());
-    }
+    let first = Some(normalize(&paths[active])).filter(|p| !crate::tab::is_virtual(p));
     let level = cfg.view_level.min(VIEW_LEVELS.len() - 1);
-    let grouped = dir.as_ref().is_some_and(|d| cfg.grouped.contains(d));
+    let grouped = first.as_ref().is_some_and(|d| cfg.grouped.contains(d));
     let (sort, asc, show_hidden) = (cfg.sort, cfg.asc, cfg.show_hidden);
+    // Gezinti bölmesi ve sekme şeridi: açılış klasörü yanıt vermese de hazır olsun
     std::thread::spawn(move || {
+        let small = px_bucket(16.0 * shell::system_scale());
+        let places = known_folders().into_iter().map(|(_, _, p)| p).chain(paths.iter().map(|p| App::loc_icon(p)));
+        crate::images::prefetch(places.map(|p| (p, small, true)).collect());
+    });
+    let begun = Instant::now();
+    std::thread::spawn(move || {
+        let dir = first.filter(|p| folder_lock::required(p).is_ok_and(|locks| locks.is_empty()));
+        if let Some(d) = &dir {
+            fsutil::prefetch(d.clone());
+        }
         let scale = shell::system_scale();
         let px = |logical: f32| px_bucket(logical * scale);
         let mut reqs = Vec::new();
@@ -236,12 +241,10 @@ pub fn prefetch_startup(start: Option<PathBuf>) {
                 }
             }
         }
-        // Gezinti bölmesi ve sekme şeridi
-        let small = px(16.0);
-        for p in known_folders().into_iter().map(|(_, _, p)| p).chain(paths.iter().map(|p| App::loc_icon(p))) {
-            reqs.push((p, small, true));
+        // Pencere bu süreden sonra beklemeden gösterilir, geç kalan ön istekler boşuna saklanırdı
+        if begun.elapsed() < Duration::from_secs(1) {
+            crate::images::prefetch(reqs);
         }
-        crate::images::prefetch(reqs);
     });
 }
 
@@ -319,5 +322,19 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreachable_tabs_survive_startup() {
+        let missing = std::env::temp_dir().join("swift-explorer-olmayan-klasor");
+        let cfg = Config { tabs: vec![PathBuf::new(), missing.clone()], active: 1, ..Default::default() };
+        assert_eq!(startup_tabs(&cfg, None), (cfg.tabs.clone(), 1));
+        assert_eq!(startup_tabs(&cfg, Some(missing.clone())), (vec![missing], 0));
+        assert_eq!(startup_tabs(&Config::default(), None), (vec![PathBuf::new()], 0));
     }
 }
