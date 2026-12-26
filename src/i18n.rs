@@ -587,6 +587,10 @@ static TABLE: &[(&str, &str)] = &[
     ("Kaynak: {}  ·  {}", "Source: {}  ·  {}"),
     ("Hedef: {}  ·  {}", "Destination: {}  ·  {}"),
     ("Devam", "Continue"),
+    ("Boşluk", "Space"),
+    ("Büyük önizleme: ok tuşlarıyla gezin, Boşluk ya da Esc ile kapatın ★", "Large preview: browse with the arrow keys, close with Space or Esc ★"),
+    ("Bu dosya boş.", "This file is empty."),
+    ("Bu dosyanın önizlemesi yok.", "No preview for this file."),
 ];
 
 #[cfg(test)]

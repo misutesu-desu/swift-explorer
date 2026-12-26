@@ -19,6 +19,7 @@ mod overlays;
 mod pages;
 mod password;
 mod preview;
+mod quick_look;
 mod sidebar;
 mod status;
 mod tab_strip;
@@ -284,6 +285,8 @@ pub struct App {
     /// Sürüklenen ilk öğe, hedef ve aynı sürücüde olup olmadıkları; yanıt gelene dek `None`
     drag_volume: Arc<Mutex<(PathBuf, PathBuf, Option<bool>)>>,
     preview: Preview,
+    /// Boşlukla açılan büyük önizleme görünüyor
+    quick_look: bool,
     paste_prev: bool,
     last_title: String,
     images: ImageCache,
@@ -450,6 +453,7 @@ impl App {
             taskbar: TaskbarJobs::default(),
             drag_volume: Default::default(),
             preview: Preview::default(),
+            quick_look: false,
             paste_prev: false,
             last_title: String::new(),
             images: ImageCache::new(&ctx),
@@ -566,6 +570,7 @@ impl App {
     fn park(&mut self, hwnd: isize) {
         self.parked = true;
         self.renaming = None;
+        self.quick_look = false;
         if matches!(self.dialog, Dialog::FolderPassword(_)) {
             self.dialog = Dialog::None;
         }
@@ -810,6 +815,7 @@ impl eframe::App for App {
         }
 
         self.handle_keys(ctx, &mut actions);
+        self.close_covered_quick_look();
 
         // Explorer düzeni: sekme şeridi, gezinme satırı, komut çubuğu (aralarında ince çizgiler),
         // solda gezinti bölmesi, altta durum çubuğu
@@ -848,6 +854,7 @@ impl eframe::App for App {
             }
         });
 
+        self.show_quick_look(ctx, &mut actions);
         self.dialogs(ctx, &mut actions);
         self.overlays(ctx);
         self.drag_overlay(ctx);

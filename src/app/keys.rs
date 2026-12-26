@@ -17,6 +17,7 @@ pub(super) const HELP: &[(&str, &str)] = &[
     ("Ctrl+Shift+N", "Yeni klasör"),
     ("Ctrl+A", "Tümünü seç"),
     ("Shift+ok / Ctrl+Boşluk", "Aralık seç / tek tek seç"),
+    ("Boşluk", "Büyük önizleme: ok tuşlarıyla gezin, Boşluk ya da Esc ile kapatın ★"),
     ("Harf yazmak", "O harfle başlayan öğeye atla"),
     ("Alt+Enter", "Özellikler"),
     ("Alt+P", "Ayrıntılar / önizleme bölmesi"),
@@ -39,6 +40,9 @@ pub(super) const HELP: &[(&str, &str)] = &[
     ("F11", "Tam ekran"),
     ("Esc", "Aramayı kapat / filtreyi temizle / seçimi kaldır"),
 ];
+
+/// Yazarak aramada harfler arasında bu kadar beklenince arama baştan başlar
+const TYPE_PAUSE: Duration = Duration::from_millis(900);
 
 pub(super) fn is_digit_key(k: Key) -> bool {
     matches!(k, Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9)
@@ -196,6 +200,9 @@ impl App {
             return;
         }
 
+        let searching = !self.type_buf.is_empty() && self.type_time.elapsed() <= TYPE_PAUSE;
+        self.quick_look_keys(ctx, searching);
+
         let mut text_typed = String::new();
         ctx.input_mut(|i| {
             if shortcut(i, Modifiers::CTRL | Modifiers::SHIFT, Key::N) {
@@ -259,6 +266,7 @@ impl App {
 
         // Ok tuşları: ayrıntılarda satır, simgelerde ızgara
         let grid = self.shown_look().view > 0;
+        let sideways = grid || self.quick_look;
         let cols = if grid { self.grid_cols.max(1) as isize } else { 1 };
         let (n, shift, ctrl, step) = ctx.input(|i| {
             let mut step: Option<isize> = None;
@@ -267,9 +275,9 @@ impl App {
                 step = Some(cols);
             } else if i.key_pressed(Key::ArrowUp) {
                 step = Some(-cols);
-            } else if grid && i.key_pressed(Key::ArrowRight) {
+            } else if sideways && i.key_pressed(Key::ArrowRight) {
                 step = Some(1);
-            } else if grid && i.key_pressed(Key::ArrowLeft) {
+            } else if sideways && i.key_pressed(Key::ArrowLeft) {
                 step = Some(-1);
             } else if i.key_pressed(Key::PageDown) {
                 step = Some(page);
@@ -283,6 +291,7 @@ impl App {
             (self.tabs[self.active].view.len(), i.modifiers.shift, i.modifiers.ctrl, step)
         });
         if let (Some(step), true) = (step, n > 0) {
+            self.type_buf.clear();
             let t = self.tab();
             let cur = t.cursor_row().map(|r| r as isize).unwrap_or(-1);
             let row = if cur < 0 && step > 0 && step < 100_000 { 0 } else { cur.saturating_add(step).clamp(0, n as isize - 1) as usize };
@@ -311,8 +320,8 @@ impl App {
 
         // Yazarak atla: ada göre ilk eşleşmeye git (aynı harfe tekrar basınca sıradakine)
         let text_typed: String = text_typed.chars().filter(|c| !c.is_control()).collect();
-        if !text_typed.is_empty() && text_typed != " " {
-            if self.type_time.elapsed() > Duration::from_millis(900) {
+        if !text_typed.is_empty() && (text_typed != " " || searching) {
+            if !searching {
                 self.type_buf.clear();
             }
             self.type_time = Instant::now();

@@ -428,4 +428,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Kaynak: {}  ·  {}", "コピー元: {}  ·  {}"),
     ("Hedef: {}  ·  {}", "コピー先: {}  ·  {}"),
     ("Devam", "続行"),
+    ("Boşluk", "Space"),
+    ("Büyük önizleme: ok tuşlarıyla gezin, Boşluk ya da Esc ile kapatın ★", "大きなプレビュー: 矢印キーで移動、Space または Esc で閉じる ★"),
+    ("Bu dosya boş.", "このファイルは空です。"),
+    ("Bu dosyanın önizlemesi yok.", "このファイルのプレビューはありません。"),
 ];

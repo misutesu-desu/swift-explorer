@@ -428,4 +428,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Kaynak: {}  ·  {}", "源：{}  ·  {}"),
     ("Hedef: {}  ·  {}", "目标：{}  ·  {}"),
     ("Devam", "继续"),
+    ("Boşluk", "空格"),
+    ("Büyük önizleme: ok tuşlarıyla gezin, Boşluk ya da Esc ile kapatın ★", "大尺寸预览：用方向键浏览，按空格或 Esc 关闭 ★"),
+    ("Bu dosya boş.", "此文件为空。"),
+    ("Bu dosyanın önizlemesi yok.", "此文件没有预览。"),
 ];

@@ -38,6 +38,11 @@ impl Preview {
         }
         self.data.as_ref()
     }
+
+    /// Şu anki önizlemenin istendiği an
+    pub(super) fn since(&self) -> Option<Instant> {
+        self.wanted.as_ref().map(|(_, at)| *at)
+    }
 }
 
 pub(super) fn text_preview(ui: &mut egui::Ui, text: &str, height: f32) {

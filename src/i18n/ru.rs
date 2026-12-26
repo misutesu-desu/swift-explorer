@@ -428,4 +428,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Kaynak: {}  ·  {}", "Источник: {}  ·  {}"),
     ("Hedef: {}  ·  {}", "Назначение: {}  ·  {}"),
     ("Devam", "Продолжить"),
+    ("Boşluk", "Пробел"),
+    ("Büyük önizleme: ok tuşlarıyla gezin, Boşluk ya da Esc ile kapatın ★", "Большой просмотр: стрелки переключают файлы, Пробел или Esc закрывает ★"),
+    ("Bu dosya boş.", "Этот файл пуст."),
+    ("Bu dosyanın önizlemesi yok.", "Для этого файла нет предпросмотра."),
 ];
