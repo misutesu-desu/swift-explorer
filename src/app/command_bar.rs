@@ -6,7 +6,7 @@ impl App {
     pub(super) fn command_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let (home, in_search, has_sel, cur) = {
             let t = &self.tabs[self.active];
-            (t.is_home(), t.search.is_some(), !t.selected_entries().is_empty(), t.path.clone())
+            (t.is_home(), t.search.is_some(), t.first_selected().is_some(), t.path.clone())
         };
         let can_paste = !home && !in_search;
         let p = pal_of(ui);

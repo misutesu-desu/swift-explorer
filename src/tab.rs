@@ -1,5 +1,6 @@
 //! Tek bir sekme: konum, geçmiş, girdiler, seçim, canlı izleme ve arama durumu.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -10,6 +11,7 @@ use notify::{RecursiveMode, Watcher};
 
 use crate::folder_lock::FolderLock;
 use crate::fsutil::{self, Entry, LoadMsg, Pattern, SearchHandle, SearchMsg, SortKey};
+use crate::selection::{self, Selection, Totals};
 
 /// Explorer'daki "Bu bilgisayar" sanal konumu (Shell ayrıştırma adı; ikonu da bununla alınır)
 pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
@@ -89,7 +91,11 @@ pub struct Tab {
     pub view: Vec<usize>,
     pub view_dirty: bool,
     /// Seçim, imleç ve çapa `entries` indeksleridir (sıralamadan bağımsız).
-    pub selection: HashSet<usize>,
+    pub selection: Selection,
+    /// `view` her kurulduğunda yenilenir
+    view_stamp: u64,
+    /// Son hesaplanan seçim özeti ve hangi seçim ile görünüme ait olduğu
+    totals: Cell<((u64, u64), Totals)>,
     pub cursor: Option<usize>,
     pub anchor: Option<usize>,
     pub scroll_to_cursor: bool,
@@ -169,7 +175,9 @@ impl Tab {
             pending: vec![],
             view: vec![],
             view_dirty: false,
-            selection: HashSet::new(),
+            selection: Selection::default(),
+            view_stamp: 0,
+            totals: Cell::default(),
             cursor: None,
             anchor: None,
             scroll_to_cursor: false,
@@ -744,6 +752,7 @@ impl Tab {
             all.clear();
         }
         self.view_dirty = false;
+        self.view_stamp = selection::stamp();
 
         if let Some(p) = &self.select_after_load {
             if let Some(i) = entries.iter().position(|e| &e.path == p) {
@@ -764,19 +773,41 @@ impl Tab {
         self.view.iter().position(|&i| i == c)
     }
 
-    pub fn selected_entries(&self) -> Vec<&Entry> {
+    /// Görünen seçili öğelerin özeti. Liste ancak seçim ya da görünüm değişince gezilir.
+    pub fn selection_totals(&self) -> Totals {
+        if self.selection.is_empty() {
+            return Totals::default();
+        }
+        let key = (self.selection.stamp(), self.view_stamp);
+        let (cached, totals) = self.totals.get();
+        if cached == key {
+            return totals;
+        }
+        let mut totals = Totals::default();
+        for &i in self.view.iter().filter(|i| self.selection.contains(i)) {
+            totals.count += 1;
+            totals.size += self.entries[i].size;
+            totals.first.get_or_insert(i);
+        }
+        self.totals.set((key, totals));
+        totals
+    }
+
+    /// `selected_entries` listesinin ilk öğesi, listeyi kurmadan
+    pub fn first_selected(&self) -> Option<&Entry> {
         if self.is_leaving() {
-            return vec![];
+            return None;
         }
-        let mut v: Vec<&Entry> = self.view.iter().filter(|i| self.selection.contains(i)).map(|&i| &self.entries[i]).collect();
-        if v.is_empty() {
-            if let Some(e) = self.cursor.and_then(|c| self.entries.get(c)) {
-                if self.view.contains(&self.cursor.unwrap()) {
-                    v.push(e);
-                }
-            }
+        let i = self.selection_totals().first.or_else(|| self.cursor.filter(|c| self.view.contains(c)))?;
+        self.entries.get(i)
+    }
+
+    /// Komutların uygulanacağı öğeler: seçim, seçim yoksa imlecin olduğu öğe
+    pub fn selected_entries(&self) -> Vec<&Entry> {
+        if self.is_leaving() || self.selection_totals().count < 2 {
+            return self.first_selected().into_iter().collect();
         }
-        v
+        self.view.iter().filter(|i| self.selection.contains(i)).map(|&i| &self.entries[i]).collect()
     }
 
     pub fn selected_paths(&self) -> Vec<PathBuf> {
@@ -818,6 +849,10 @@ mod tests {
         t.entries.iter().position(|e| e.name == name).unwrap()
     }
 
+    fn selected(t: &Tab) -> Vec<usize> {
+        t.selection.iter().copied().collect()
+    }
+
     #[test]
     fn back_and_forward_restore_the_position() {
         let root = std::env::temp_dir().join(format!("swift-explorer-visit-{}", std::process::id()));
@@ -831,7 +866,7 @@ mod tests {
         settle(&mut t, &ctx);
         t.restore_scroll = None;
         t.scroll = 420.0;
-        t.selection = HashSet::from([index(&t, "a.txt"), index(&t, "c.txt")]);
+        t.selection = [index(&t, "a.txt"), index(&t, "c.txt")].into_iter().collect();
         t.cursor = Some(index(&t, "c.txt"));
         t.anchor = Some(index(&t, "a.txt"));
         t.collapsed_groups.insert("Dün".into());
@@ -847,7 +882,7 @@ mod tests {
         settle(&mut t, &ctx);
         assert_eq!(t.path, root);
         assert_eq!(t.restore_scroll, Some(420.0));
-        assert_eq!(t.selection, HashSet::from([index(&t, "c.txt")]));
+        assert_eq!(selected(&t), [index(&t, "c.txt")]);
         assert_eq!(t.cursor, Some(index(&t, "c.txt")));
         assert!(t.collapsed_groups.contains("Dün"));
 
@@ -858,7 +893,7 @@ mod tests {
 
         t.go_up(&ctx);
         settle(&mut t, &ctx);
-        assert_eq!(t.selection, HashSet::from([index(&t, "alt")]));
+        assert_eq!(selected(&t), [index(&t, "alt")]);
 
         // Yükleme bitmeden geçilen klasörün konumu geçmişte korunur
         t.go_back(&ctx);
@@ -867,7 +902,7 @@ mod tests {
         t.go_back(&ctx);
         settle(&mut t, &ctx);
         assert_eq!(t.path, root);
-        assert_eq!(t.selection, HashSet::from([index(&t, "c.txt")]));
+        assert_eq!(selected(&t), [index(&t, "c.txt")]);
         drop(t);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -905,5 +940,76 @@ mod tests {
         assert!(!t.is_leaving() && t.is_loading() && t.entries.is_empty() && t.view.is_empty());
         drop((tx, t));
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    fn entry(name: &str, size: u64) -> Entry {
+        Entry {
+            name: name.into(),
+            name_lower: name.to_lowercase(),
+            path: PathBuf::from(name),
+            is_dir: false,
+            size,
+            modified: None,
+            created: None,
+            hidden: false,
+            ext: String::new(),
+            thumbnail: false,
+            plain_dir: false,
+        }
+    }
+
+    fn tab(names: &[&str]) -> Tab {
+        let mut t = Tab::blank();
+        t.entries = names.iter().zip(1..).map(|(n, size)| entry(n, size)).collect();
+        t.rebuild_view(SortKey::Name, true, false, false);
+        t
+    }
+
+    /// Önbellekteki özet, listeyi baştan gezince bulunanla aynı olmalı
+    fn check(t: &Tab) {
+        let sel: Vec<usize> = t.view.iter().copied().filter(|i| t.selection.contains(i)).collect();
+        let fresh = Totals { count: sel.len(), size: sel.iter().map(|&i| t.entries[i].size).sum(), first: sel.first().copied() };
+        assert_eq!(t.selection_totals(), fresh);
+        assert_eq!(t.selection_totals(), fresh);
+        assert_eq!(t.first_selected().map(|e| &e.name), t.selected_entries().first().map(|e| &e.name));
+    }
+
+    #[test]
+    fn selection_totals_follow_every_change() {
+        let mut t = tab(&["d", "a", "c", "b"]);
+        check(&t);
+        assert!(t.first_selected().is_none());
+        t.select_only(2);
+        check(&t);
+        t.selection.insert(0);
+        check(&t);
+        t.selection.remove(&2);
+        check(&t);
+        t.select_range_to(0);
+        check(&t);
+        t.selection = t.view.iter().copied().collect();
+        check(&t);
+        assert_eq!(t.selection_totals().size, 10);
+        t.selection = t.view.iter().copied().filter(|&i| i != 3).collect();
+        check(&t);
+        t.filter = "a".into();
+        t.rebuild_view(SortKey::Name, true, false, false);
+        check(&t);
+        assert_eq!(t.selection_totals().count, 1);
+        t.filter.clear();
+        t.rebuild_view(SortKey::Name, false, false, false);
+        check(&t);
+        t.swap_in(vec![entry("a", 70), entry("z", 5)]);
+        t.rebuild_view(SortKey::Name, true, false, false);
+        check(&t);
+        assert_eq!(t.selection_totals().size, 70);
+        t.selection.clear();
+        check(&t);
+        assert_eq!(t.selected_entries().len(), usize::from(t.cursor.is_some()));
     }
 }

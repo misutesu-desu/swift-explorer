@@ -7,7 +7,7 @@ impl App {
     pub(super) fn palette_items(&self) -> Vec<(String, String, Cmd)> {
         let t = &self.tabs[self.active];
         let (home, files, in_search, cur) = (t.is_home(), t.lists_files(), t.search.is_some(), t.path.clone());
-        let has_sel = !t.selected_entries().is_empty();
+        let has_sel = t.first_selected().is_some();
         let mut out = Vec::new();
         let mut add = |key: &str, keys: &str, cmd: Cmd| {
             let (name, sc) = crate::palette::split_shortcut(crate::i18n::t(key));
@@ -34,13 +34,13 @@ impl App {
             add("Kes (Ctrl+X)", "", Cmd::Do(Action::Cut));
             add("Kopyala (Ctrl+C)", "", Cmd::Do(Action::Copy));
             add("Yeniden adlandır (F2)", "", Cmd::Do(Action::Rename));
-            if t.selected_entries().len() > 1 {
+            if t.selection_totals().count > 1 {
                 add("Toplu yeniden adlandır", "F2", Cmd::Do(Action::Rename));
             }
             if !in_search {
                 add("Zip dosyasına sıkıştır", "", Cmd::Do(Action::Compress));
             }
-            if let [e] = t.selected_entries()[..] {
+            if let Some(e) = t.first_selected().filter(|_| t.selection_totals().count < 2) {
                 if crate::archive::is_zip(&e.path) {
                     add("Buraya çıkart", "", Cmd::Do(Action::Extract(e.path.clone())));
                 }
@@ -57,7 +57,7 @@ impl App {
             add("Geri al                   Ctrl+Z", "", Cmd::Do(Action::Undo));
         }
         if !home {
-            let target = t.selected_paths().into_iter().next().unwrap_or(cur.clone());
+            let target = t.first_selected().map_or(cur.clone(), |e| e.path.clone());
             add("Yolu kopyala (Ctrl+Shift+C)", "", Cmd::Do(Action::CopyPath));
             add("Terminalde aç", "", Cmd::Do(Action::Terminal(cur.clone())));
             add("Klasör boyutlarını hesapla", "", Cmd::Do(Action::CalcSize));

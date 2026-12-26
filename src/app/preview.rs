@@ -4,10 +4,9 @@ use super::*;
 
 impl App {
     pub(super) fn preview_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let (sel, cur_path, count, home) = {
+        let (sel, entry, cur_path, count, home) = {
             let t = &self.tabs[self.active];
-            let sel: Vec<Entry> = t.selected_entries().into_iter().cloned().collect();
-            (sel, t.path.clone(), t.view.len(), !t.lists_files() || t.is_lazy())
+            (t.selection_totals(), t.first_selected().cloned(), t.path.clone(), t.view.len(), !t.lists_files() || t.is_lazy())
         };
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(8.0);
@@ -15,19 +14,15 @@ impl App {
                 ui.vertical_centered(|ui| ui.label(RichText::new(crate::i18n::t("Ayrıntılarını görmek için bir öğe seçin.")).weak()));
                 return;
             }
-            if sel.len() > 1 {
-                let total: u64 = sel.iter().map(|e| e.size).sum();
+            if sel.count > 1 {
                 ui.vertical_centered(|ui| {
                     ui.label(icon_rt("📚").size(64.0));
-                    ui.heading(crate::i18n::tf("{} öğe seçildi", &[&sel.len()]));
-                    ui.label(RichText::new(crate::i18n::tf("Dosyaların toplam boyutu: {}", &[&crate::format::size(total)])).weak());
+                    ui.heading(crate::i18n::tf("{} öğe seçildi", &[&sel.count]));
+                    ui.label(RichText::new(crate::i18n::tf("Dosyaların toplam boyutu: {}", &[&crate::format::size(sel.size)])).weak());
                 });
                 return;
             }
-            let (path, entry) = match sel.first() {
-                Some(e) => (e.path.clone(), Some(e.clone())),
-                None => (cur_path.clone(), None),
-            };
+            let path = entry.as_ref().map_or(cur_path, |e| e.path.clone());
             let ctx = ui.ctx().clone();
             let px = icon_px(&ctx, 200.0);
             let (is_dir, ext, plain) = entry.as_ref().map(|e| (e.is_dir, e.ext.clone(), e.plain_dir)).unwrap_or((true, String::new(), false));

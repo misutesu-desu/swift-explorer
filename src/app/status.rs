@@ -37,13 +37,12 @@ impl App {
                 bar(ui);
             }
             if t.lists_files() {
-                let sel = t.view.iter().filter(|i| t.selection.contains(i)).count();
+                let sel = t.selection_totals();
                 if !t.filter.is_empty() && t.search.is_none() {
                     ui.label(RichText::new(crate::i18n::tf("(filtre: {} / {})", &[&t.view.len(), &t.entries.len()])).color(p.weak));
                 }
-                if sel > 0 {
-                    let size: u64 = t.view.iter().filter(|i| t.selection.contains(i)).map(|&i| t.entries[i].size).sum();
-                    let s = if size > 0 { crate::i18n::tf("{} öğe seçildi  {}", &[&sel, &crate::format::size(size)]) } else { crate::i18n::tf("{} öğe seçildi", &[&sel]) };
+                if sel.count > 0 {
+                    let s = if sel.size > 0 { crate::i18n::tf("{} öğe seçildi  {}", &[&sel.count, &crate::format::size(sel.size)]) } else { crate::i18n::tf("{} öğe seçildi", &[&sel.count]) };
                     ui.label(s);
                     bar(ui);
                 }

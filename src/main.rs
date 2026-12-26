@@ -14,6 +14,7 @@ mod rename;
 #[cfg(not(windows))]
 mod properties;
 mod scheme;
+mod selection;
 #[cfg(feature = "screenshot")]
 mod screenshot;
 mod tab;
