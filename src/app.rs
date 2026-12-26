@@ -13,6 +13,7 @@ mod files;
 mod glyphs;
 mod grid;
 mod keys;
+mod lookup;
 mod menus;
 mod overlays;
 mod pages;
@@ -48,6 +49,7 @@ use file_ops::*;
 use files::*;
 use glyphs::*;
 use keys::*;
+use lookup::*;
 use menus::*;
 use overlays::*;
 use sidebar::*;
@@ -147,7 +149,7 @@ enum Dialog {
 }
 
 enum FolderPasswordMode {
-    Open { action: Action, tab: usize, verified: Vec<FolderLock>, lock: FolderLock },
+    Open { action: Action, tab: u64, verified: Vec<FolderLock>, lock: FolderLock },
     Set,
     Remove(FolderLock),
 }
@@ -270,6 +272,7 @@ pub struct App {
     jobs: Vec<Arc<Job>>,
     dir_sizes: Arc<Mutex<HashMap<PathBuf, u64>>>,
     dialog: Dialog,
+    lookups: Lookups,
     address_edit: Option<String>,
     address_focus: bool,
     focus_search: bool,
@@ -367,7 +370,8 @@ const WINDOW_KEY: &str = "window";
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, hidden: bool) -> App {
-        let app = Self::from_config(cc, start, hidden, load_config(), true);
+        let mut app = Self::from_config(cc, start, hidden, load_config(), true);
+        app.apply(Action::LoadTab);
         app.refresh_drives();
         app.watch_drives();
         app
@@ -393,14 +397,7 @@ impl App {
         let last_update_check = Arc::new(AtomicU64::new(cfg.last_update_check));
         let checks_updates = connect && (resident || !cfg!(windows)) && crate::update::enabled();
         let (update_rx, update_wake) = spawn_update_checker(checks_updates.then(|| auto_update.clone()), last_update_check.clone(), ctx.clone());
-        // Yalnızca etkin sekme hemen yüklenir; diğerleri ilk açıldıklarında
-        let tabs = paths.into_iter().enumerate().map(|(i, p)| {
-            if i == active && folder_lock::required(&p).is_ok_and(|locks| locks.is_empty()) {
-                Tab::new(p, &ctx)
-            } else {
-                Tab::new_lazy(p)
-            }
-        }).collect();
+        let tabs = paths.into_iter().map(Tab::new_lazy).collect();
 
         App {
             tabs,
@@ -444,6 +441,7 @@ impl App {
             jobs: vec![],
             dir_sizes: Arc::new(Mutex::new(HashMap::new())),
             dialog: Dialog::None,
+            lookups: Lookups::default(),
             address_edit: None,
             address_focus: false,
             focus_search: false,
@@ -573,8 +571,10 @@ impl App {
         if matches!(self.dialog, Dialog::FolderPassword(_)) {
             self.dialog = Dialog::None;
         }
+        self.lookups.clear();
         for tab in &mut self.tabs {
-            if !tab.folder_access.is_empty() {
+            // Yolu sorulurken gizlenen sekme de sonraki açılışta baştan sorulsun
+            if !tab.folder_access.is_empty() || tab.is_lazy() {
                 tab.relock();
             }
         }
@@ -592,16 +592,13 @@ impl App {
         if matches!(self.dialog, Dialog::FolderPassword(_)) {
             self.dialog = Dialog::None;
         }
-        if let Some(p) = start.map(|p| normalize(&p)).filter(|p| crate::tab::is_virtual(p) || p.is_dir()) {
+        if let Some(p) = start.map(|p| normalize(&p)) {
             match self.tabs.iter().position(|t| t.path == p) {
                 Some(i) => {
                     self.active = i;
-                    if !self.tab().is_lazy() && folder_lock::required(&p).is_ok_and(|locks| !locks.is_empty()) {
-                        self.tab().relock();
-                    }
-                    if self.tab().is_lazy() {
-                        self.apply(Action::LoadTab);
-                    }
+                    // Beklerken klasöre şifre konmuş olabilir: denetim bitene kadar içeriği gösterilmez
+                    self.tab().relock();
+                    self.apply(Action::LoadTab);
                 }
                 None => self.apply(Action::NewTab(p)),
             }
@@ -699,6 +696,9 @@ impl eframe::App for App {
             self.apply(Action::LoadTab);
         }
         self.poll_subdirs();
+        if !self.parked {
+            self.poll_lookups(ctx);
+        }
         for t in &mut self.tabs {
             t.poll(ctx);
         }
@@ -917,6 +917,22 @@ impl eframe::App for App {
 mod tests {
     use super::*;
 
+    /// Bekleyen yollar öğrenilip eylemler uygulanana ya da şifre sorulana kadar bekler
+    fn settle(app: &mut App) {
+        let ctx = app.ctx.clone();
+        let started = Instant::now();
+        while !app.lookups.is_empty() && matches!(app.dialog, Dialog::None) {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(1));
+            app.poll_lookups(&ctx);
+        }
+    }
+
+    fn apply(app: &mut App, action: Action) {
+        app.apply(action);
+        settle(app);
+    }
+
     fn submit_folder_password(app: &mut App, password: &str) {
         let ctx = app.ctx.clone();
         let Dialog::FolderPassword(prompt) = &mut app.dialog else { panic!("password prompt is missing") };
@@ -932,6 +948,7 @@ mod tests {
         tx.send(result).unwrap();
         prompt.result = Some(rx);
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.dialogs(ctx, &mut Vec::new()));
+        settle(app);
     }
 
     #[test]
@@ -946,7 +963,7 @@ mod tests {
         let mut app = App::from_config(&cc, Some(locked.clone()), false, Config::default(), false);
         assert!(app.tab().is_lazy());
         assert!(app.tab().entries.is_empty());
-        app.apply(Action::LoadTab);
+        apply(&mut app, Action::LoadTab);
         submit_folder_password(&mut app, "wrong password");
         assert!(app.tab().is_lazy());
         assert!(app.tab().entries.is_empty());
@@ -956,25 +973,47 @@ mod tests {
         assert_eq!(app.tab().path, locked);
         assert!(!app.tab().is_lazy());
 
-        app.apply(Action::Up);
-        app.apply(Action::Back);
+        apply(&mut app, Action::Up);
+        apply(&mut app, Action::Back);
         assert_eq!(app.tab().path, root);
         assert!(matches!(app.dialog, Dialog::FolderPassword(_)));
 
         app.dialog = Dialog::None;
-        app.apply(Action::FolderPassword(locked.clone()));
+        apply(&mut app, Action::FolderPassword(locked.clone()));
         submit_folder_password(&mut app, "folder password");
         assert!(folder_lock::own_lock(&locked).unwrap().is_none());
-        app.apply(Action::Navigate(locked.clone()));
+        apply(&mut app, Action::Navigate(locked.clone()));
         assert_eq!(app.tab().path, locked);
 
-        app.apply(Action::FolderPassword(locked.clone()));
+        apply(&mut app, Action::FolderPassword(locked.clone()));
         let Dialog::FolderPassword(prompt) = &mut app.dialog else { panic!("password setup is missing") };
         prompt.confirmation = "folder password".into();
         submit_folder_password(&mut app, "folder password");
         assert!(matches!(app.dialog, Dialog::None));
         assert!(app.tab().is_lazy());
         assert!(app.tab().entries.is_empty());
+
+        // Erişilemeyen klasörün sekmesi kapanmaz, klasör gelince aynı sekmede açılır
+        let late = root.join("late");
+        apply(&mut app, Action::NewTab(late.clone()));
+        assert!(app.tab().is_lazy() && app.tab().error.is_some());
+        assert_eq!(app.tab().path, late);
+        std::fs::create_dir(&late).unwrap();
+        apply(&mut app, Action::LoadTab);
+        assert!(!app.tab().is_lazy() && app.tab().error.is_none());
+
+        // Cevap, istendiği sekmeye uygulanır; kapanan sekmeninki düşer
+        let id = app.tab().id;
+        app.apply(Action::Navigate(root.clone()));
+        app.active = 0;
+        settle(&mut app);
+        assert_eq!(app.active, 0);
+        assert_eq!(app.tabs.iter().find(|t| t.id == id).unwrap().path, root);
+        app.active = 1;
+        app.apply(Action::Navigate(late.clone()));
+        apply(&mut app, Action::CloseTab(1));
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tab().path, locked);
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }

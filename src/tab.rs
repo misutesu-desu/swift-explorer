@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,9 @@ impl Visit {
     }
 }
 
+/// Bundan kısa beklemeler gösterilmez, yerel klasörde her gezinmede halka yanıp sönerdi
+pub const QUIET_WAIT: Duration = Duration::from_millis(150);
+
 /// Yeni liste gelene kadar önceki klasörün listesi en fazla bu kadar ekranda kalır
 const LEAVE_TIME: Duration = Duration::from_millis(100);
 
@@ -75,7 +78,11 @@ struct Watch {
 }
 
 pub struct Tab {
+    /// Sekmeler kapanıp sıraları değişse de aynı kalır
+    pub id: u64,
     pub path: PathBuf,
+    /// Gidilecek yolun arka planda sorulmaya başlandığı an
+    pub waiting: Option<Instant>,
     pub entries: Vec<Entry>,
     pending: Vec<Entry>,
     /// Filtrelenmiş + sıralanmış `entries` indeksleri
@@ -152,14 +159,11 @@ pub fn normalize(p: &Path) -> PathBuf {
 }
 
 impl Tab {
-    pub fn new(path: PathBuf, ctx: &egui::Context) -> Tab {
-        let mut t = Tab::blank();
-        t.navigate(path, false, ctx);
-        t
-    }
-
     fn blank() -> Tab {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Tab {
+            id: NEXT_ID.fetch_add(1, Relaxed),
+            waiting: None,
             path: PathBuf::new(),
             entries: vec![],
             pending: vec![],
@@ -222,6 +226,7 @@ impl Tab {
         let restore = self.visit();
         self.cancel_search();
         let mut tab = Self::new_lazy(std::mem::take(&mut self.path));
+        tab.id = self.id;
         tab.restore = Some(restore);
         tab.back = std::mem::take(&mut self.back);
         tab.forward = std::mem::take(&mut self.forward);
@@ -277,7 +282,22 @@ impl Tab {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.loader.is_some()
+        self.loader.is_some() || self.waiting.is_some()
+    }
+
+    /// Durum çubuğunda gösterilecek bir bekleme var
+    pub fn waits_visibly(&self) -> bool {
+        let started = self.loader.as_ref().map(|_| self.load_started);
+        started.into_iter().chain(self.waiting).any(|since| since.elapsed() >= QUIET_WAIT)
+    }
+
+    /// Dosya yoluyla açılmış, henüz okunmamış sekme dosyanın klasörünü gösterip dosyayı seçer
+    pub fn show_file_in_folder(&mut self) {
+        let file = std::path::absolute(&self.path).unwrap_or_else(|_| self.path.clone());
+        if let Some(dir) = file.parent() {
+            self.path = dir.to_path_buf();
+            self.select_after_load = Some(file);
+        }
     }
 
     pub fn navigate(&mut self, path: PathBuf, push_history: bool, ctx: &egui::Context) {
@@ -438,6 +458,7 @@ impl Tab {
         self.pending.clear();
         self.load_started = Instant::now();
         self.loader = Some(fsutil::spawn_load(self.path.clone(), ctx.clone()));
+        ctx.request_repaint_after(QUIET_WAIT);
     }
 
     fn start_watch(&mut self, ctx: &egui::Context) {
@@ -805,7 +826,8 @@ mod tests {
             std::fs::write(root.join(n), b"x").unwrap();
         }
         let ctx = egui::Context::default();
-        let mut t = Tab::new(root.clone(), &ctx);
+        let mut t = Tab::new_lazy(root.clone());
+        t.ensure_loaded(&ctx);
         settle(&mut t, &ctx);
         t.restore_scroll = None;
         t.scroll = 420.0;
@@ -856,7 +878,8 @@ mod tests {
         std::fs::create_dir_all(root.join("alt")).unwrap();
         std::fs::write(root.join("a.txt"), b"x").unwrap();
         let ctx = egui::Context::default();
-        let mut t = Tab::new(root.clone(), &ctx);
+        let mut t = Tab::new_lazy(root.clone());
+        t.ensure_loaded(&ctx);
         settle(&mut t, &ctx);
         t.select_only(index(&t, "a.txt"));
         assert_eq!(t.selected_paths(), [root.join("a.txt")]);

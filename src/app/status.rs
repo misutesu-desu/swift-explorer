@@ -55,9 +55,11 @@ impl App {
                         ui.spinner();
                         ui.label(RichText::new(crate::i18n::tf("Aranıyor… {} klasör tarandı", &[&scanned])).color(p.weak));
                     }
-                } else if t.is_loading() {
-                    ui.spinner();
                 }
+            }
+            if t.waits_visibly() {
+                ui.spinner();
+                ui.label(RichText::new(crate::i18n::t("Yükleniyor…")).color(p.weak));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;

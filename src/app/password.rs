@@ -17,10 +17,8 @@ impl App {
                 Ok(true) => {
                     match prompt.mode {
                         FolderPasswordMode::Open { action, tab, mut verified, lock } => {
-                            if self.active == tab {
-                                verified.push(lock);
-                                self.apply_with_folder_access(action, verified);
-                            }
+                            verified.push(lock);
+                            self.request(tab, action, verified);
                         }
                         FolderPasswordMode::Set | FolderPasswordMode::Remove(_) => {
                             for tab in &mut self.tabs {
@@ -33,6 +31,7 @@ impl App {
                             self.renaming = None;
                             self.preview = Preview { path: None, data: Arc::new(Mutex::new(None)) };
                             self.reset_subdirs();
+                            self.lookups.restart(ctx);
                             if matches!(prompt.mode, FolderPasswordMode::Set) {
                                 self.recent.retain(|path| folder_lock::required(path).is_ok_and(|locks| locks.is_empty()));
                             }

@@ -74,70 +74,28 @@ impl App {
         if matches!(self.dialog, Dialog::FolderPassword(_)) {
             return;
         }
-        self.apply_with_folder_access(action, Vec::new());
+        let tab = self.tab().id;
+        self.request(tab, action, Vec::new());
     }
 
-    pub(super) fn apply_with_folder_access(&mut self, action: Action, verified: Vec<FolderLock>) {
+    /// Yolu sorulmuş eylemi etkin sekmede uygular. `access`: gidilen yerin doğrulanmış şifreleri,
+    /// `is_file`: yol bir dosya
+    pub(super) fn perform(&mut self, action: Action, access: Vec<FolderLock>, is_file: bool) {
         let ctx = self.ctx.clone();
-        if matches!(action, Action::LoadTab) {
-            self.tab().request_load();
-        }
         let t = &self.tabs[self.active];
         let busy_here = t.is_home() || t.search.is_some() || t.is_lazy();
-        let destination = match &action {
-            Action::Navigate(p) if crate::tab::is_virtual(p) || p.is_dir() => Some((p.clone(), false)),
-            Action::Navigate(p) if p.is_file() => Some((p.clone(), true)),
-            Action::OpenEntry(p, is_dir) => Some((p.clone(), !is_dir)),
-            Action::OpenWith(p) => Some((p.clone(), p.is_file())),
-            Action::NewTab(p) => Some((p.clone(), false)),
-            Action::LoadTab if t.is_lazy() => Some((t.path.clone(), false)),
-            Action::ToggleSplit if self.split.is_none() => Some((t.path.clone(), false)),
-            Action::Up => t.up_target().map(|p| (p, false)),
-            Action::Back => t.back.last().map(|v| (v.path.clone(), false)),
-            Action::Forward => t.forward.last().map(|v| (v.path.clone(), false)),
-            _ => None,
-        };
-        let access = if let Some((path, file)) = destination {
-            if folder_lock::is_marker(&path) {
-                return;
-            }
-            let locks = match folder_lock::required(&path) {
-                Ok(locks) => locks,
-                Err(e) => {
-                    self.toast(crate::i18n::tf("Klasör şifresi denetlenemedi: {}", &[&e]), true);
-                    return;
-                }
-            };
-            if let Some(lock) = locks.iter().find(|lock| !(verified.contains(lock) || file && t.folder_access.contains(lock))) {
-                let mode = FolderPasswordMode::Open { action, tab: self.active, verified, lock: lock.clone() };
-                self.dialog = Dialog::FolderPassword(Box::new(FolderPasswordDialog::new(lock.folder.clone(), mode)));
-                return;
-            }
-            locks
-        } else {
-            Vec::new()
-        };
         match action {
-            Action::Navigate(p) => {
-                self.address_edit = None;
+            Action::Navigate(p) if is_file => {
+                let _ = open::that_detached(&p);
+            }
+            Action::Navigate(p) | Action::OpenEntry(p, true) => {
                 self.renaming = None;
                 self.images.drop_pending();
-                if crate::tab::is_virtual(&p) || p.is_dir() {
-                    self.tab().navigate(p, true, &ctx);
-                    self.tab().folder_access = access;
-                } else if p.is_file() {
-                    let _ = open::that_detached(&p);
-                } else {
-                    self.toast(crate::i18n::tf("Windows \"{}\" öğesini bulamıyor. Adı doğru yazdığınızdan emin olun.", &[&p.display()]), true);
-                }
+                self.tab().navigate(p, true, &ctx);
+                self.tab().folder_access = access;
             }
-            Action::OpenEntry(p, is_dir) => {
-                if is_dir {
-                    self.renaming = None;
-                    self.images.drop_pending();
-                    self.tab().navigate(p, true, &ctx);
-                    self.tab().folder_access = access;
-                } else if let Err(e) = open::that_detached(&p) {
+            Action::OpenEntry(p, false) => {
+                if let Err(e) = open::that_detached(&p) {
                     self.toast(crate::i18n::tf("Açılamadı: {}", &[&e]), true);
                 }
             }
@@ -165,12 +123,14 @@ impl App {
             }
             Action::Back => {
                 if !self.tab().back.is_empty() {
+                    self.renaming = None;
                     self.tab().go_back(&ctx);
                     self.tab().folder_access = access;
                 }
             }
             Action::Forward => {
                 if !self.tab().forward.is_empty() {
+                    self.renaming = None;
                     self.tab().go_forward(&ctx);
                     self.tab().folder_access = access;
                 }
@@ -179,16 +139,20 @@ impl App {
                 self.subdirs.clear();
                 self.git_branch = (PathBuf::new(), None);
                 let t = self.tab();
-                if t.search.is_none() {
+                if t.is_lazy() {
+                    self.apply(Action::LoadTab);
+                } else if t.search.is_none() {
                     t.refresh(&ctx);
                 }
                 self.refresh_drives();
             }
             Action::NewTab(p) => {
-                let mut t = Tab::new(p, &ctx);
-                t.folder_access = access;
-                self.tabs.push(t);
+                if folder_lock::is_marker(&p) {
+                    return;
+                }
+                self.tabs.push(Tab::new_lazy(p));
                 self.active = self.tabs.len() - 1;
+                self.apply(Action::LoadTab);
             }
             Action::LoadTab => {
                 if self.tab().is_lazy() {
@@ -320,11 +284,12 @@ impl App {
             Action::ToggleSplit => {
                 if self.split.take().is_none() {
                     let p = self.tabs[self.active].path.clone();
-                    let mut t = Tab::new(p, &ctx);
-                    t.folder_access = access;
+                    let t = Tab::new_lazy(p);
+                    let id = t.id;
                     self.tabs.push(t);
                     self.split = Some([self.active, self.tabs.len() - 1]);
                     self.focus = 0;
+                    self.request(id, Action::LoadTab, Vec::new());
                 }
             }
             Action::ToOtherPane { cut } => {
@@ -429,14 +394,9 @@ impl App {
             }
             Action::FolderPassword(p) => {
                 let p = normalize(&p);
-                if !crate::tab::is_virtual(&p) && p.is_dir() {
-                    match folder_lock::own_lock(&p) {
-                        Ok(lock) => {
-                            let mode = lock.map_or(FolderPasswordMode::Set, FolderPasswordMode::Remove);
-                            self.dialog = Dialog::FolderPassword(Box::new(FolderPasswordDialog::new(p, mode)));
-                        }
-                        Err(e) => self.toast(crate::i18n::tf("Klasör şifresi denetlenemedi: {}", &[&e]), true),
-                    }
+                if !crate::tab::is_virtual(&p) && !is_file {
+                    let mode = access.into_iter().next().map_or(FolderPasswordMode::Set, FolderPasswordMode::Remove);
+                    self.dialog = Dialog::FolderPassword(Box::new(FolderPasswordDialog::new(p, mode)));
                 }
             }
             Action::AddBookmark(p) => {

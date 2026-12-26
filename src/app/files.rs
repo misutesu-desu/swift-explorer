@@ -150,7 +150,18 @@ impl App {
         if t.is_lazy() {
             ui.vertical_centered(|ui| {
                 ui.add_space(24.0);
-                if ui.button(crate::i18n::t("Klasörü aç")).clicked() {
+                if t.waiting.is_some() {
+                    if t.waits_visibly() {
+                        ui.spinner();
+                    }
+                    return;
+                }
+                if let Some(err) = &t.error {
+                    ui.colored_label(ERROR, crate::i18n::tf("⚠  Bu klasöre erişilemiyor: {}", &[&err]));
+                    ui.add_space(8.0);
+                }
+                let label = if t.error.is_some() { "Tekrar dene" } else { "Klasörü aç" };
+                if ui.button(crate::i18n::t(label)).clicked() {
                     actions.push(Action::LoadTab);
                 }
             });
