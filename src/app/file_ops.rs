@@ -291,7 +291,8 @@ impl App {
 
     pub(super) fn create_new(&mut self, folder: bool) {
         let t = &self.tabs[self.active];
-        if t.is_home() || t.search.is_some() {
+        // Okunmamış sekmenin klasörü şifreli olabilir
+        if t.is_home() || t.search.is_some() || t.is_lazy() {
             return;
         }
         let dir = t.path.clone();
