@@ -76,6 +76,15 @@ impl Lookup {
         let is_file = found.is_file == Some(true) && !matches!(self.action, Action::LoadTab);
         missing_lock(found.locks.as_ref().ok()?, &self.verified, access, is_file)
     }
+
+    /// Sonuç şimdi uygulanabilir mi. `free`: açık pencere yok, `visible`: sekme ekranda.
+    /// Şifre, sekmesi görünürken sorulur; başka bir pencerenin yerine de geçmez.
+    fn ready(&self, access: &[FolderLock], free: bool, visible: bool) -> bool {
+        if matches!(self.action, Action::FolderPassword(_)) {
+            return free;
+        }
+        self.prompt(access).is_none() || free && visible
+    }
 }
 
 #[derive(Default)]
@@ -189,8 +198,7 @@ impl App {
             let next = self.lookups.take(|l| {
                 // Kapanan sekmenin isteği aşağıda düşer
                 let Some(i) = tabs.iter().position(|t| t.id == l.tab) else { return true };
-                // Şifre, sekmesi görünürken sorulur; başka bir pencerenin yerine de geçmez
-                l.prompt(&tabs[i].folder_access).is_none() || free && (i == active || split.is_some_and(|p| p.contains(&i)))
+                l.ready(&tabs[i].folder_access, free, i == active || split.is_some_and(|p| p.contains(&i)))
             });
             let Some((lookup, found)) = next else { break };
             self.finish_lookup(lookup, found);
@@ -299,6 +307,19 @@ mod tests {
         all.cancel(1);
         assert!(tx.send(folder()).is_err() && file.send(folder()).is_err());
         assert!(all.since(1).is_none());
+    }
+
+    #[test]
+    fn password_settings_wait_for_the_open_dialog() {
+        let answered = |action| {
+            let (_tx, mut l) = lookup(1, action, "a");
+            l.found = Some(folder());
+            l
+        };
+        let l = answered(Action::FolderPassword("a".into()));
+        assert!(!l.ready(&[], false, true));
+        assert!(l.ready(&[], true, true));
+        assert!(answered(Action::Navigate("a".into())).ready(&[], false, false));
     }
 
     #[test]
