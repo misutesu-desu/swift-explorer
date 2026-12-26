@@ -55,6 +55,17 @@ fn edge_speed(y: f32, list: egui::Rangef, zone: f32) -> f32 {
     (down - up).clamp(-120.0, 120.0) * 14.0
 }
 
+/// Ekran okuyucuya öğenin adını, liste öğesi olduğunu ve seçili durumunu bildirir
+pub(super) fn describe_item(resp: &egui::Response, name: &str, selected: bool) {
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name));
+    // egui seçilebilir öğeyi aç/kapa düğmesi olarak tanıtıyor
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_role(egui::accesskit::Role::ListBoxOption);
+        node.clear_toggled();
+        node.set_selected(selected);
+    });
+}
+
 /// Satır/kutu tıklama mantığı (Explorer ile aynı)
 pub(super) fn handle_item_click(t: &mut Tab, resp: &egui::Response, row: usize, idx: usize, selected: bool, e: &Entry, actions: &mut Vec<Action>) {
     let (ctrl, shift) = resp.ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
@@ -343,5 +354,25 @@ mod tests {
         assert_eq!(v(-5000.0), -v(5000.0));
         // Çok kısa listede iki kenar birbirine karışmaz
         assert_eq!(edge_speed(110.0, egui::Rangef::new(100.0, 120.0), 36.0), 0.0);
+    }
+
+    #[test]
+    fn items_are_described_to_screen_readers() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for (name, selected) in [("a.txt", true), ("b.txt", false)] {
+                    let (_, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click_and_drag());
+                    describe_item(&resp, name, selected);
+                }
+            });
+        });
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        for (name, selected) in [("a.txt", true), ("b.txt", false)] {
+            let node = &nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap().1;
+            assert_eq!(node.role(), egui::accesskit::Role::ListBoxOption);
+            assert_eq!((node.is_selected(), node.toggled()), (Some(selected), None));
+        }
     }
 }

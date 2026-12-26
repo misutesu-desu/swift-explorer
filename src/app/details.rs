@@ -330,6 +330,7 @@ impl App {
                     if t.cursor == Some(idx) && !selected && t.selection.is_empty() {
                         painter.rect_stroke(resp.rect.shrink(1.0), 4.0, Stroke::new(1.0_f32, focus_line), egui::StrokeKind::Inside);
                     }
+                    describe_item(&resp, &display_name(&e, show_ext), selected);
                     handle_item_click(t, &resp, r, idx, selected, &e, actions);
                     if e.is_dir {
                         drop_target_p(&painter, &resp, &e.path, accent, actions);

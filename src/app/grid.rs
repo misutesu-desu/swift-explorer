@@ -192,6 +192,7 @@ impl App {
                             }
                         }
 
+                        describe_item(&resp, &display_name(&e, show_ext), selected);
                         handle_item_click(t, &resp, r, idx, selected, &e, actions);
                         if e.is_dir {
                             drop_target_p(&painter, &resp, &e.path, accent, actions);
