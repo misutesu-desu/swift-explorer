@@ -30,7 +30,7 @@ fn missing_lock<'a>(locks: &'a [FolderLock], verified: &[FolderLock], access: &[
 
 /// Sekmeyi başka bir yere götüren eylemler; yenisi istenince eskisinin sonucu beklenmez
 fn navigates(action: &Action) -> bool {
-    matches!(action, Action::Navigate(_) | Action::OpenEntry(_, true) | Action::Up | Action::Back | Action::Forward | Action::LoadTab | Action::StartSearch)
+    matches!(action, Action::Navigate(_) | Action::OpenEntry(_, true) | Action::Up | Action::Back | Action::Forward | Action::LoadTab | Action::StartSearch | Action::ExitSearch)
 }
 
 /// Yolu arka planda sorulan ve cevabını bekleyen eylem

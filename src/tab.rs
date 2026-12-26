@@ -445,19 +445,24 @@ impl Tab {
         self.start_watch(ctx);
     }
 
-    /// Önceki klasörün listesini bırakır, görünümü yeni klasöre hazırlar
-    fn clear_list(&mut self) {
-        self.leaving = None;
+    /// `view` de hemen boşalır: sekme görünüm yeniden kurulmadan ayrılırsa eski sıralar çizilirdi
+    fn empty_list(&mut self) {
         self.entries.clear();
         self.view.clear();
         self.groups.clear();
         self.selection.clear();
         self.cursor = None;
         self.anchor = None;
+        self.view_dirty = true;
+    }
+
+    /// Önceki klasörün listesini bırakır, görünümü yeni klasöre hazırlar
+    fn clear_list(&mut self) {
+        self.leaving = None;
+        self.empty_list();
         self.collapsed_groups = self.restore.as_ref().map(|v| v.collapsed_groups.clone()).unwrap_or_default();
         self.scroll = 0.0;
         self.restore_scroll = Some(0.0);
-        self.view_dirty = true;
     }
 
     pub fn go_back(&mut self, ctx: &egui::Context) {
@@ -509,11 +514,7 @@ impl Tab {
         // Önceki klasörün listesi yeni klasörün yenilenmiş hâli sayılmasın
         self.progressive = progressive || self.is_leaving();
         if progressive && !self.is_leaving() {
-            self.entries.clear();
-            self.selection.clear();
-            self.cursor = None;
-            self.anchor = None;
-            self.view_dirty = true;
+            self.empty_list();
         }
         self.pending.clear();
         self.load_started = Instant::now();
@@ -565,11 +566,7 @@ impl Tab {
         self.cancel_search();
         self.loader = None;
         self.leaving = None;
-        self.entries.clear();
-        self.selection.clear();
-        self.cursor = None;
-        self.anchor = None;
-        self.view_dirty = true;
+        self.empty_list();
         self.search = Some(Search {
             query: self.filter.trim().to_string(),
             look: None,
@@ -604,10 +601,7 @@ impl Tab {
             self.cancel_search();
             if self.is_home() {
                 // Bu bilgisayar'da yüklenecek klasör yok, sonuçları elle temizle
-                self.entries.clear();
-                self.selection.clear();
-                self.cursor = None;
-                self.view_dirty = true;
+                self.empty_list();
             } else {
                 self.load(true, ctx);
             }
@@ -1054,6 +1048,35 @@ mod tests {
         t.loader = Some(rx);
         t.poll(&ctx);
         assert!(!t.is_leaving() && t.is_loading() && t.entries.is_empty() && t.view.is_empty());
+        drop((tx, t));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn leaving_right_after_closing_a_search_draws_no_stale_rows() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-exit-search-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("alt")).unwrap();
+        std::fs::write(root.join("a.txt"), b"x").unwrap();
+        let ctx = egui::Context::default();
+        let mut t = Tab::new_lazy(root.clone());
+        t.ensure_loaded(&ctx);
+        settle(&mut t, &ctx);
+        t.filter = "a".into();
+        t.start_search(vec![root.clone()], &ctx);
+        while !t.search.as_ref().unwrap().done {
+            t.poll(&ctx);
+        }
+        t.rebuild_view(SortKey::Name, true, true, false);
+        assert_eq!(t.view.len(), 2);
+
+        t.exit_search(&ctx);
+        t.navigate(root.join("alt"), true, &ctx);
+        let (tx, rx) = channel();
+        t.loader = Some(rx);
+        t.poll(&ctx);
+        t.rebuild_view(SortKey::Name, true, true, false);
+        assert!(t.is_leaving());
+        assert!(t.view.iter().all(|&i| i < t.entries.len()));
         drop((tx, t));
         std::fs::remove_dir_all(root).unwrap();
     }
