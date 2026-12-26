@@ -1,0 +1,251 @@
+//! Gezinti bölmesi ve klasör ağacı
+
+use super::*;
+
+pub(super) fn list_subdirs(dir: &Path, show_hidden: bool) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let mut v: Vec<(String, PathBuf)> = rd
+        .flatten()
+        .filter_map(|de| {
+            let md = de.metadata().ok()?;
+            let a = fsutil::attributes(&de.path(), &md);
+            let is_dir = a & fsutil::ATTR_DIR != 0;
+            let hidden = fsutil::is_hidden_attr(a);
+            (is_dir && (show_hidden || !hidden)).then(|| (de.file_name().to_string_lossy().to_lowercase(), de.path()))
+        })
+        .collect();
+    v.sort_by(|a, b| fsutil::natural_cmp(&a.0, &b.0));
+    v.into_iter().map(|(_, p)| p).collect()
+}
+
+impl App {
+    /// Alt klasörler; henüz okunmadıysa okumayı başlatır ve şimdilik boş döner
+    pub(super) fn subdirs_cached(&mut self, dir: &Path) -> Arc<[PathBuf]> {
+        if folder_lock::has_marker(dir) {
+            return Arc::from([]);
+        }
+        if let Some(v) = self.subdirs.get(dir) {
+            return v.clone();
+        }
+        if self.subdirs_pending.insert(dir.to_path_buf()) {
+            let (dir, hidden, tx, ctx) = (dir.to_path_buf(), self.show_hidden, self.subdirs_tx.clone(), self.ctx.clone());
+            std::thread::spawn(move || {
+                let v = if folder_lock::required(&dir).is_ok_and(|locks| locks.is_empty()) { list_subdirs(&dir, hidden) } else { vec![] };
+                let _ = tx.send((dir, hidden, v));
+                ctx.request_repaint();
+            });
+        }
+        Arc::from([])
+    }
+
+    pub(super) fn poll_subdirs(&mut self) {
+        while let Ok((dir, hidden, v)) = self.subdirs_rx.try_recv() {
+            self.subdirs_pending.remove(&dir);
+            // Gizli öğe ayarı bu arada değiştiyse sonuç eskidir; bir sonraki istekte yeniden okunur
+            if hidden == self.show_hidden {
+                self.subdirs.insert(dir, v.into());
+            }
+        }
+    }
+
+    /// Gezinti bölmesi satırı (Explorer ölçüleri: 24 px yükseklik; açma oku, ikon, ad, sağda iğne).
+    /// Dönüş: (satır yanıtı, ok tıklandı mı)
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn nav_row(&mut self, ui: &mut egui::Ui, depth: usize, expand: Option<bool>, icon: &Path, label: &str, selected: bool, pinned: bool) -> (egui::Response, bool) {
+        let p = pal_of(ui);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+        let painter = ui.painter().clone();
+        let bg = rect.shrink2(egui::vec2(3.0, 0.0));
+        if selected {
+            painter.rect_filled(bg, 4.0, p.nav_sel);
+        } else if resp.hovered() {
+            painter.rect_filled(bg, 4.0, p.hover);
+        }
+        let x0 = rect.left() + 16.0 * depth as f32;
+        let mut toggled = false;
+        if let Some(open) = expand {
+            let cr = Rect::from_center_size(egui::pos2(x0 + 13.0, rect.center().y), egui::vec2(18.0, 24.0));
+            let r = ui.interact(cr, ui.id().with(("nav_tog", icon, depth)), Sense::click());
+            toggled = r.clicked();
+            let c = if r.hovered() { p.text } else { p.weak };
+            painter.text(cr.center(), Align2::CENTER_CENTER, if open { g::CHEVRON_DOWN } else { g::CHEVRON_RIGHT }, fluent_font(9.0), c);
+        }
+        let icon_rect = Rect::from_center_size(egui::pos2(x0 + 34.0, rect.center().y), Vec2::splat(16.0));
+        draw_icon(&painter, &mut self.images, icon, true, "", icon_rect);
+        let right = if pinned { rect.right() - 24.0 } else { rect.right() - 6.0 };
+        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), egui::FontId::proportional(14.0), p.text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((right - (x0 + 46.0)).max(10.0));
+        let galley = painter.layout_job(job);
+        painter.galley(egui::pos2(x0 + 46.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
+        if pinned {
+            painter.text(egui::pos2(rect.right() - 14.0, rect.center().y), Align2::CENTER_CENTER, g::PIN, fluent_font(12.0), p.weak);
+        }
+        (resp, toggled)
+    }
+
+    pub(super) fn tree_node(&mut self, ui: &mut egui::Ui, depth: usize, path: &Path, label: &str, actions: &mut Vec<Action>) {
+        let current = self.tabs[self.active].path.clone();
+        let accent = self.accent;
+        let open = self.tree_open.contains(path);
+        let (r, toggled) = self.nav_row(ui, depth, Some(open), path, label, current == path, false);
+        if toggled || r.double_clicked() {
+            if open {
+                self.tree_open.remove(path);
+            } else if folder_lock::has_marker(path) {
+                if !r.clicked() {
+                    actions.push(Action::Navigate(path.to_path_buf()));
+                }
+            } else {
+                self.tree_open.insert(path.to_path_buf());
+            }
+        }
+        if r.clicked() {
+            actions.push(Action::Navigate(path.to_path_buf()));
+        }
+        if r.middle_clicked() {
+            actions.push(Action::NewTab(path.to_path_buf()));
+        }
+        drop_target(ui, &r, path, accent, actions);
+        let p = path.to_path_buf();
+        r.on_hover_text(path.display().to_string()).context_menu(|ui| {
+            if ui.button(crate::i18n::t("Aç")).clicked() {
+                actions.push(Action::Navigate(p.clone()));
+                ui.close_menu();
+            }
+            if ui.button(crate::i18n::t("Yeni sekmede aç")).clicked() {
+                actions.push(Action::NewTab(p.clone()));
+                ui.close_menu();
+            }
+            if ui.button(crate::i18n::t("Hızlı erişime sabitle")).clicked() {
+                actions.push(Action::AddBookmark(p.clone()));
+                ui.close_menu();
+            }
+            menu_action(ui, actions, "", "Klasör şifresi…", Action::FolderPassword(p.clone()));
+            if ui.button(crate::i18n::t("Özellikler")).clicked() {
+                actions.push(Action::Properties(p.clone()));
+                ui.close_menu();
+            }
+        });
+        if open {
+            let children = self.subdirs_cached(path);
+            for c in children.iter().take(2000) {
+                let l = path_label(c);
+                self.tree_node(ui, depth + 1, c, &l, actions);
+            }
+        }
+    }
+
+    pub(super) fn sidebar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let accent = self.accent;
+        let current = self.tabs[self.active].path.clone();
+        let line = pal_of(ui).line;
+        let separator = |ui: &mut egui::Ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 23.0), Sense::hover());
+            ui.painter().hline(r.left() + 12.0..=r.right() - 12.0, r.center().y, Stroke::new(1.0_f32, line));
+        };
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(4.0);
+            let (r, _) = self.nav_row(ui, 0, None, Path::new(HOME_SHELL), crate::i18n::t("Giriş"), current.as_os_str().is_empty(), false);
+            if r.clicked() {
+                actions.push(Action::Navigate(PathBuf::new()));
+            }
+            separator(ui);
+
+            // Hızlı erişim: sabitlenmiş klasörler (iğneli) + sık kullanılanlar
+            let mut items: Vec<(PathBuf, String, bool)> = self.known.iter().map(|(_, n, p)| (p.clone(), n.to_string(), true)).collect();
+            for b in &self.bookmarks {
+                items.push((b.clone(), path_label(b), true));
+            }
+            let frequent: Vec<PathBuf> = self
+                .recent
+                .iter()
+                .filter(|p| !crate::tab::is_virtual(p) && p.parent().is_some() && !items.iter().any(|(q, _, _)| q == *p) && Some(*p) != dirs::home_dir().as_ref())
+                .take(4)
+                .cloned()
+                .collect();
+            items.extend(frequent.into_iter().map(|p| {
+                let n = path_label(&p);
+                (p, n, false)
+            }));
+            let pinned_bookmarks = self.bookmarks.clone();
+            for (p, name, pinned) in items {
+                let (r, _) = self.nav_row(ui, 0, None, &p, &name, current == p, pinned);
+                if r.clicked() {
+                    actions.push(Action::Navigate(p.clone()));
+                }
+                if r.middle_clicked() {
+                    actions.push(Action::NewTab(p.clone()));
+                }
+                drop_target(ui, &r, &p, accent, actions);
+                let is_bookmark = pinned_bookmarks.contains(&p);
+                r.on_hover_text(p.display().to_string()).context_menu(|ui| {
+                    if ui.button(crate::i18n::t("Yeni sekmede aç")).clicked() {
+                        actions.push(Action::NewTab(p.clone()));
+                        ui.close_menu();
+                    }
+                    if is_bookmark {
+                        if ui.button(crate::i18n::t("Hızlı erişimden kaldır")).clicked() {
+                            actions.push(Action::RemoveBookmark(p.clone()));
+                            ui.close_menu();
+                        }
+                    } else if !pinned {
+                        if ui.button(crate::i18n::t("Hızlı erişime sabitle")).clicked() {
+                            actions.push(Action::AddBookmark(p.clone()));
+                            ui.close_menu();
+                        }
+                    }
+                    if ui.button(crate::i18n::t("Özellikler")).clicked() {
+                        actions.push(Action::Properties(p.clone()));
+                        ui.close_menu();
+                    }
+                });
+            }
+            separator(ui);
+
+            let pc = PathBuf::from(THIS_PC);
+            let open = self.tree_open.contains(&pc);
+            let (r, toggled) = self.nav_row(ui, 0, Some(open), &pc, crate::i18n::t("Bu bilgisayar"), current == pc, false);
+            if toggled || r.double_clicked() {
+                if open {
+                    self.tree_open.remove(&pc);
+                } else {
+                    self.tree_open.insert(pc.clone());
+                }
+            }
+            if r.clicked() {
+                actions.push(Action::Navigate(pc.clone()));
+            }
+            if r.middle_clicked() {
+                actions.push(Action::NewTab(pc.clone()));
+            }
+            if NATIVE_MENU && r.secondary_clicked() && ui.input(|i| i.modifiers.shift) {
+                actions.push(Action::NativeMenu { path: pc.clone(), extended: true });
+            } else {
+                let mut toggle = false;
+                r.context_menu(|ui| toggle = pc_menu(ui, Some(open), actions));
+                if toggle {
+                    if open {
+                        self.tree_open.remove(&pc);
+                    } else {
+                        self.tree_open.insert(pc.clone());
+                    }
+                }
+            }
+            if open {
+                let drives = self.drives.lock().unwrap().clone();
+                for d in drives {
+                    self.tree_node(ui, 1, &d.root, &d.label, actions);
+                }
+            }
+            if cfg!(windows) {
+                let (r, toggled) = self.nav_row(ui, 0, Some(false), Path::new(NETWORK_SHELL), crate::i18n::t("Ağ"), false, false);
+                if r.clicked() || toggled {
+                    let _ = std::process::Command::new("explorer.exe").arg(format!("shell:{NETWORK_SHELL}")).spawn();
+                }
+                r.on_hover_text(crate::i18n::t("Ağ, Windows Dosya Gezgini'nde açılır"));
+            }
+            ui.add_space(8.0);
+        });
+    }
+}

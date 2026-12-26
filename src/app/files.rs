@@ -1,0 +1,220 @@
+//! Dosya alanı: bölmeler, seçim ve tıklama
+
+use super::*;
+
+/// Satır/kutu tıklama mantığı (Explorer ile aynı)
+pub(super) fn handle_item_click(t: &mut Tab, resp: &egui::Response, row: usize, idx: usize, selected: bool, e: &Entry, actions: &mut Vec<Action>) {
+    let (ctrl, shift) = resp.ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+    if resp.clicked() {
+        if ctrl {
+            if !t.selection.remove(&idx) {
+                t.selection.insert(idx);
+            }
+            t.cursor = Some(idx);
+            t.anchor = Some(idx);
+        } else if shift {
+            t.select_range_to(row);
+        } else {
+            t.select_only(idx);
+        }
+    }
+    if resp.double_clicked() {
+        actions.push(Action::OpenEntry(e.path.clone(), e.is_dir));
+    }
+    if resp.middle_clicked() && e.is_dir {
+        actions.push(Action::NewTab(e.path.clone()));
+    }
+    if (resp.secondary_clicked() || resp.drag_started()) && !selected {
+        t.select_only(idx);
+    }
+    if resp.drag_started() {
+        let paths = t.selected_paths();
+        if !paths.is_empty() {
+            DragAndDrop::set_payload(&resp.ctx, DragPaths(paths));
+        }
+    }
+    if NATIVE_MENU && resp.secondary_clicked() && shift {
+        actions.push(Action::ShellMenu { extended: true });
+    }
+}
+
+impl App {
+    pub(super) fn file_area(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let accent = self.accent;
+        let (in_search, current, can_undo) = {
+            let t = &self.tabs[self.active];
+            (t.search.is_some(), t.path.clone(), !self.undo.is_empty())
+        };
+
+        // Boş alan: tık seçimi temizler, sürükleme seçim dikdörtgeni çizer, sağ tık klasör menüsü
+        let bg = ui.interact(ui.max_rect(), ui.id().with("list_bg"), Sense::click_and_drag());
+        if bg.clicked() {
+            self.tab().selection.clear();
+        }
+        if bg.drag_started() {
+            self.marquee = bg.interact_pointer_pos().map(|p| (self.active, p));
+            if !ui.input(|i| i.modifiers.ctrl) {
+                self.tab().selection.clear();
+            }
+        }
+        let shift_rclick = NATIVE_MENU && bg.secondary_clicked() && ui.input(|i| i.modifiers.shift);
+        if shift_rclick {
+            actions.push(Action::ShellMenu { extended: true });
+        } else {
+            let lvl = self.view_level;
+            bg.context_menu(|ui| background_menu(ui, &current, in_search, can_undo, lvl, actions));
+        }
+
+        {
+            let t = &self.tabs[self.active];
+            if let Some(err) = &t.error {
+                ui.add_space(8.0);
+                ui.colored_label(Color32::from_rgb(209, 52, 56), crate::i18n::tf("⚠  Bu klasöre erişilemiyor: {}", &[&err]));
+            }
+            if t.view.is_empty() && !t.is_loading() && t.error.is_none() {
+                let msg = if t.search.as_ref().is_some_and(|s| !s.done) {
+                    crate::i18n::t("Aranıyor…")
+                } else if t.search.is_some() {
+                    crate::i18n::t("Aramanızla eşleşen öğe yok.")
+                } else if !t.filter.is_empty() {
+                    crate::i18n::t("Filtreyle eşleşen öğe yok — tüm alt klasörlerde aramak için Enter'a basın.")
+                } else {
+                    crate::i18n::t("Bu klasör boş.")
+                };
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new(msg).weak()));
+            }
+        }
+
+        if in_search {
+            self.extension_filter(ui);
+        }
+        self.item_rects.clear();
+        if self.view_level == 0 {
+            self.details_view(ui, actions);
+        } else {
+            self.grid_view(ui, actions);
+        }
+
+        // Boş alana bırakma: bu klasöre
+        if !in_search {
+            if let Some(p) = bg.dnd_release_payload::<DragPaths>() {
+                let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+                actions.push(Action::DropPaths { paths: p.0.clone(), target: current.clone(), ctrl, shift });
+            }
+        }
+
+        // Seçim dikdörtgeni
+        if let Some((_, start)) = self.marquee.filter(|(tab, _)| *tab == self.active) {
+            if bg.dragged() {
+                if let Some(now) = ui.input(|i| i.pointer.latest_pos()) {
+                    let r = Rect::from_two_pos(start, now);
+                    ui.painter().rect(r, 2.0, accent.gamma_multiply(0.15), Stroke::new(1.0_f32, accent), egui::StrokeKind::Inside);
+                    let hits: Vec<usize> = self.item_rects.iter().filter(|(_, rr)| rr.intersects(r)).map(|(i, _)| *i).collect();
+                    let t = self.tab();
+                    if !ui.input(|i| i.modifiers.ctrl) {
+                        t.selection.clear();
+                    }
+                    t.selection.extend(hits.iter().copied());
+                    if let Some(&last) = hits.last() {
+                        t.cursor = Some(last);
+                    }
+                }
+            } else {
+                self.marquee = None;
+            }
+        }
+    }
+
+    pub(super) fn pane(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let t = &self.tabs[self.active];
+        if t.is_lazy() {
+            ui.vertical_centered(|ui| {
+                ui.add_space(24.0);
+                if ui.button(crate::i18n::t("Klasörü aç")).clicked() {
+                    actions.push(Action::LoadTab);
+                }
+            });
+        } else if t.lists_files() {
+            self.file_area(ui, actions);
+        } else if t.is_pc() {
+            self.pc_page(ui, actions);
+        } else {
+            self.home_page(ui, actions);
+        }
+    }
+
+    /// Sekme şeridinden ya da kısayolla seçilen sekme odaktaki bölmeye geçer
+    pub(super) fn sync_split(&mut self) {
+        let Some(p) = &mut self.split else { return };
+        if p[self.focus] != self.active {
+            if p[1 - self.focus] == self.active {
+                self.focus = 1 - self.focus;
+            } else {
+                p[self.focus] = self.active;
+            }
+        }
+    }
+
+    pub(super) fn split_panes(&mut self, ui: &mut egui::Ui, panes: [usize; 2], actions: &mut Vec<Action>) {
+        let full = ui.max_rect();
+        let mid = full.center().x;
+        let rects = [full.with_max_x(mid - 4.0), full.with_min_x(mid + 4.0)];
+        let p = pal_of(ui);
+        ui.painter().vline(mid, full.y_range(), Stroke::new(1.0, p.line));
+        // Bir bölmeye tıklayınca odak oraya geçer; menü ve pencereler bu katmanda değil
+        let press = ui.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
+        if let Some(pos) = press.filter(|&pos| ui.ctx().layer_id_at(pos) == Some(ui.layer_id())) {
+            if let Some(side) = rects.iter().position(|r| r.contains(pos)) {
+                self.focus = side;
+            }
+        }
+        // Odaktaki bölme en son çizilir: ızgara sütunu ve kaydırma gibi paylaşılan durum onun olur
+        for side in [1 - self.focus, self.focus] {
+            self.active = panes[side];
+            let renaming = if side == self.focus { None } else { self.renaming.take() };
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rects[side]).id_salt(("pane", side)));
+            child.set_clip_rect(rects[side].intersect(ui.clip_rect()));
+            self.pane(&mut child, actions);
+            if renaming.is_some() {
+                self.renaming = renaming;
+            }
+        }
+        self.active = panes[self.focus];
+        let r = rects[self.focus];
+        ui.painter().hline(r.x_range(), r.top() + 1.0, Stroke::new(2.0, self.accent));
+    }
+
+    /// Arama sonuçlarının üstünde uzantı seçimi: "Tümü  .pdf 12  .txt 3"
+    pub(super) fn extension_filter(&mut self, ui: &mut egui::Ui) {
+        let t = self.tab();
+        t.count_search_extensions();
+        let Some(s) = &t.search else { return };
+        if s.ext_counts.is_empty() {
+            return;
+        }
+        let cur = s.ext.clone();
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if ui.selectable_label(cur.is_none(), crate::i18n::t("Tümü")).clicked() {
+                pick = Some(None);
+            }
+            for (x, n) in &s.ext_counts {
+                let on = cur.as_deref() == Some(x.as_str());
+                if ui.selectable_label(on, format!(".{x}  {n}")).clicked() {
+                    pick = Some(if on { None } else { Some(x.clone()) });
+                }
+            }
+        });
+        ui.add_space(4.0);
+        if let Some(ext) = pick {
+            if let Some(s) = &mut t.search {
+                s.ext = ext;
+            }
+            t.selection.clear();
+            t.cursor = None;
+            t.view_dirty = true;
+        }
+    }
+}
