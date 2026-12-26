@@ -567,6 +567,7 @@ static TABLE: &[(&str, &str)] = &[
     ("Program kaydedilmemiş iş için soru sorabilir", "The program may ask about unsaved work"),
     ("{} kapatılamadı, yönetici olarak çalışıyor olabilir", "Couldn't close {}. It may be running as administrator"),
     ("Tekrar dene", "Try again"),
+    ("Uygulamalar yükleniyor…", "Loading apps…"),
 ];
 
 #[cfg(test)]

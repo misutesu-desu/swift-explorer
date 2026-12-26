@@ -40,15 +40,15 @@ pub(super) fn menu_action(ui: &mut egui::Ui, actions: &mut Vec<Action>, glyph: &
     }
 }
 
-/// Menünün üstündeki simge satırı; tıklanan düğmenin sırası
-pub(super) fn menu_strip(ui: &mut egui::Ui, buttons: &[(&str, &str)]) -> Option<usize> {
+/// Menünün üstündeki simge satırı: glif, ipucu, etkin mi. Tıklanan düğmenin sırasını döner.
+pub(super) fn menu_strip(ui: &mut egui::Ui, buttons: &[(&str, &str, bool)]) -> Option<usize> {
     let mut hit = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let w = buttons.len() as f32 * 44.0 - 4.0;
         ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-        for (i, (glyph, tip)) in buttons.iter().enumerate() {
-            if flat_icon(ui, glyph, egui::vec2(40.0, 34.0), 16.0, true).on_hover_text(crate::i18n::t(tip)).clicked() {
+        for (i, (glyph, tip, enabled)) in buttons.iter().enumerate() {
+            if flat_icon(ui, glyph, egui::vec2(40.0, 34.0), 16.0, *enabled).on_hover_text(crate::i18n::t(tip)).clicked() {
                 hit = Some(i);
             }
         }
@@ -56,24 +56,43 @@ pub(super) fn menu_strip(ui: &mut egui::Ui, buttons: &[(&str, &str)]) -> Option<
     hit
 }
 
-pub(super) fn shell_entry(ui: &mut egui::Ui, e: &shell::ShellEntry, actions: &mut Vec<Action>) {
+/// `width` genişliğine sığmayan metnin sonunu "…" ile keser
+fn fit_text(ui: &egui::Ui, text: &str, width: f32) -> String {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let fits = |s: &str| ui.fonts(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE).size().x) <= width;
+    if fits(text) {
+        return text.to_owned();
+    }
+    let mut cut = text.to_owned();
+    while cut.pop().is_some() {
+        let s = format!("{}…", cut.trim_end());
+        if fits(&s) {
+            return s;
+        }
+    }
+    "…".into()
+}
+
+/// `width`: ada ayrılan en fazla genişlik
+pub(super) fn shell_entry(ui: &mut egui::Ui, e: &shell::ShellEntry, width: f32, actions: &mut Vec<Action>) {
+    let text = fit_text(ui, &e.text, width);
     let image = e.icon.as_ref().map(|tex| egui::Image::new(tex).fit_to_exact_size(egui::vec2(16.0, 16.0)));
     if !e.children.is_empty() {
         let contents = |ui: &mut egui::Ui| {
             menu_style(ui);
             for c in &e.children {
-                shell_entry(ui, c, actions);
+                shell_entry(ui, c, f32::INFINITY, actions);
             }
         };
         match image {
-            Some(img) => ui.menu_image_text_button(img, &e.text, contents),
-            None => ui.menu_button(row_job(ui, "", &e.text), contents),
+            Some(img) => ui.menu_image_text_button(img, text, contents),
+            None => ui.menu_button(row_job(ui, "", &text), contents),
         };
         return;
     }
     let b = match image {
-        Some(img) => egui::Button::image_and_text(img, &e.text),
-        None => egui::Button::new(row_job(ui, "", &e.text)),
+        Some(img) => egui::Button::image_and_text(img, text),
+        None => egui::Button::new(row_job(ui, "", &text)),
     };
     if ui.add(b).clicked() {
         actions.push(Action::ShellInvoke(e.id));
@@ -83,6 +102,14 @@ pub(super) fn shell_entry(ui: &mut egui::Ui, e: &shell::ShellEntry, actions: &mu
 
 /// Menüde doğrudan görünen uygulama öğesi sayısı; fazlası "Diğer uygulamalar" altına girer
 pub(super) const SHELL_INLINE: usize = 4;
+
+/// Doğrudan gösterilecek uygulama sayısı. `space` yükleniyor satırından pencerenin altına kadar
+/// kalan yükseklik. Menü bundan uzun olursa egui onu yukarı kaydırır ve imlecin altındaki komut
+/// değişir. Son satır hep "Diğer uygulamalar" ya da "Bu listeyi düzenle…" içindir.
+fn inline_count(apps: usize, space: f32, row: f32, gap: f32) -> usize {
+    let rows = ((space + gap) / (row + gap)).max(0.0) as usize;
+    apps.min(SHELL_INLINE).min(rows.saturating_sub(1))
+}
 
 /// Öğe sağ tık menüsü, Windows 11 düzeninde: üstte simge satırı, altında komutlar ve uygulamalar.
 /// `shell`: seçili öğelerin Windows menüsünden okunan uygulama öğeleri, `hidden`: gizlenenler
@@ -95,14 +122,15 @@ pub(super) fn item_menu(ui: &mut egui::Ui, path: &Path, is_dir: bool, in_search:
         shell::MenuItems::Ready(items) => items.iter().find(|e| e.key.eq_ignore_ascii_case("verb:Windows.ModernShare")),
         _ => None,
     };
-    let mut strip = vec![(g::CUT, "Kes (Ctrl+X)", Action::Cut), (g::COPY, "Kopyala (Ctrl+C)", Action::Copy), (g::RENAME, "Yeniden adlandır (F2)", Action::Rename)];
-    if let Some(s) = share {
-        strip.push((g::SHARE, "Paylaş", Action::ShellInvoke(s.id)));
+    let mut strip = vec![(g::CUT, "Kes (Ctrl+X)", Some(Action::Cut)), (g::COPY, "Kopyala (Ctrl+C)", Some(Action::Copy)), (g::RENAME, "Yeniden adlandır (F2)", Some(Action::Rename))];
+    if NATIVE_MENU {
+        // Menü okunana kadar soluk durur; sonradan eklenseydi yanındaki simgeler kayardı
+        strip.push((g::SHARE, "Paylaş", share.map(|s| Action::ShellInvoke(s.id))));
     }
-    strip.push((g::DELETE, "Sil (Del)  ·  Kalıcı sil: Shift+Del", Action::Delete { permanent: false }));
-    let buttons: Vec<(&str, &str)> = strip.iter().map(|(glyph, tip, _)| (*glyph, *tip)).collect();
+    strip.push((g::DELETE, "Sil (Del)  ·  Kalıcı sil: Shift+Del", Some(Action::Delete { permanent: false })));
+    let buttons: Vec<(&str, &str, bool)> = strip.iter().map(|(glyph, tip, action)| (*glyph, *tip, action.is_some())).collect();
     if let Some(i) = menu_strip(ui, &buttons) {
-        actions.push(strip.swap_remove(i).2);
+        actions.extend(strip.swap_remove(i).2);
         ui.close_menu();
     }
     ui.separator();
@@ -136,37 +164,62 @@ pub(super) fn item_menu(ui: &mut egui::Ui, path: &Path, is_dir: bool, in_search:
     menu_action(ui, actions, g::FOLDER_OPEN, show_label, Action::ShowInExplorer(path.to_path_buf()));
     menu_action(ui, actions, g::INFO, "Özellikler              Alt+Enter", Action::Properties(path.to_path_buf()));
 
-    if let shell::MenuItems::Ready(items) = shell {
-        let apps: Vec<&shell::ShellEntry> = items.iter().filter(|e| !hidden.contains(&e.key) && share.is_none_or(|s| !std::ptr::eq(s, *e))).collect();
-        ui.separator();
-        for e in apps.iter().take(SHELL_INLINE) {
-            shell_entry(ui, e, actions);
-        }
-        let edit = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
-            if menu_item(ui, g::SETTINGS, "Bu listeyi düzenle…") {
-                actions.push(Action::EditShellMenu);
-                ui.close_menu();
-            }
-        };
-        if apps.len() > SHELL_INLINE {
-            ui.menu_button(row_job(ui, g::MORE, crate::i18n::t("Diğer uygulamalar")), |ui| {
-                menu_style(ui);
-                for e in &apps[SHELL_INLINE..] {
-                    shell_entry(ui, e, actions);
-                }
-                ui.separator();
-                edit(ui, actions);
-            });
-        } else {
-            edit(ui, actions);
-        }
-    }
     if NATIVE_MENU {
         ui.separator();
         if menu_item(ui, g::MORE, "Daha fazla seçenek göster  Shift+F10") {
             actions.push(Action::ShellMenu { extended: false });
             ui.close_menu();
         }
+    }
+    // Sonradan geldikleri için en altta dururlar, üstlerindeki komutlar yerinde kalır
+    match shell {
+        shell::MenuItems::Loading => {
+            ui.separator();
+            let text = row_job(ui, "", crate::i18n::t("Uygulamalar yükleniyor…"));
+            let row = egui::vec2(0.0, app_row_height(ui));
+            ui.add_enabled(false, egui::Button::new(text).min_size(row));
+        }
+        shell::MenuItems::Ready(items) => {
+            ui.separator();
+            let apps: Vec<&shell::ShellEntry> = items.iter().filter(|e| !hidden.contains(&e.key) && share.is_none_or(|s| !std::ptr::eq(s, *e))).collect();
+            app_entries(ui, &apps, actions);
+        }
+        shell::MenuItems::Missing => {}
+    }
+}
+
+/// Uygulama bölümünün en yüksek satırı, glifli olan
+fn app_row_height(ui: &egui::Ui) -> f32 {
+    let job = row_job(ui, g::MORE, crate::i18n::t("Diğer uygulamalar"));
+    let text = ui.fonts(|f| f.layout_job(job)).size().y;
+    (text + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
+}
+
+fn app_entries(ui: &mut egui::Ui, apps: &[&shell::ShellEntry], actions: &mut Vec<Action>) {
+    let bottom = ui.ctx().screen_rect().bottom() - egui::Frame::menu(ui.style()).total_margin().bottom;
+    let inline = inline_count(apps.len(), bottom - ui.cursor().top(), app_row_height(ui), ui.spacing().item_spacing.y);
+    // Kenar boşlukları, simge sütunu ve alt menü oku. Uzun ad menüyü genişletip sola kaydırmasın.
+    let width = ui.available_width() - 72.0;
+    for e in &apps[..inline] {
+        shell_entry(ui, e, width, actions);
+    }
+    let edit = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+        if menu_item(ui, g::SETTINGS, "Bu listeyi düzenle…") {
+            actions.push(Action::EditShellMenu);
+            ui.close_menu();
+        }
+    };
+    if apps.len() > inline {
+        ui.menu_button(row_job(ui, g::MORE, crate::i18n::t("Diğer uygulamalar")), |ui| {
+            menu_style(ui);
+            for e in &apps[inline..] {
+                shell_entry(ui, e, f32::INFINITY, actions);
+            }
+            ui.separator();
+            edit(ui, actions);
+        });
+    } else {
+        edit(ui, actions);
     }
 }
 
@@ -240,4 +293,76 @@ pub(super) fn background_menu(ui: &mut egui::Ui, current: &Path, in_search: bool
     menu_action(ui, actions, g::TERMINAL, "Terminalde aç", Action::Terminal(current.to_path_buf()));
     menu_action(ui, actions, g::PIN, "Hızlı erişime sabitle   Ctrl+D", Action::AddBookmark(current.to_path_buf()));
     menu_action(ui, actions, g::INFO, "Özellikler", Action::Properties(current.to_path_buf()));
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_fill_only_the_space_below_the_menu() {
+        assert_eq!(inline_count(9, 1000.0, 28.0, 3.0), SHELL_INLINE);
+        assert_eq!(inline_count(2, 1000.0, 28.0, 3.0), 2);
+        assert_eq!(inline_count(9, 28.0, 28.0, 3.0), 0);
+        assert_eq!(inline_count(9, 3.0 * 28.0 + 2.0 * 3.0, 28.0, 3.0), 2);
+        assert_eq!(inline_count(9, -50.0, 28.0, 3.0), 0);
+    }
+
+    /// Menüyü `click` noktasında açar, uygulamalar okunmadan önceki ve sonraki karelerde
+    /// yazıların yerlerini döner
+    fn text_positions(click: Pos2) -> [Vec<(String, Pos2)>; 2] {
+        let ctx = egui::Context::default();
+        setup_fonts(&ctx);
+        let app = |i: usize| shell::ShellEntry { key: format!("app{i}"), text: format!("App {i} {}", "long name ".repeat(12)), id: i as u32 + 1, icon: None, children: vec![] };
+        let share = shell::ShellEntry { key: "verb:Windows.ModernShare".into(), text: "Share".into(), id: 50, icon: None, children: vec![] };
+        let items: Vec<_> = (0..7).map(app).chain([share]).collect();
+        let frame = |events: Vec<egui::Event>, ready: bool| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 800.0))), events, ..Default::default() };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let resp = ui.allocate_rect(ui.max_rect(), Sense::click());
+                    let shell = if ready { shell::MenuItems::Ready(&items) } else { shell::MenuItems::Loading };
+                    resp.context_menu(|ui| item_menu(ui, Path::new("C:\\a.txt"), false, false, shell, &[], &mut false, &mut Vec::new()));
+                });
+            });
+            fn collect(shape: &egui::Shape, out: &mut Vec<(String, Pos2)>) {
+                match shape {
+                    egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.pos)),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                    _ => {}
+                }
+            }
+            let mut texts = Vec::new();
+            out.shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
+            texts
+        };
+        let button = |pressed| egui::Event::PointerButton { pos: click, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        frame(vec![egui::Event::PointerMoved(click)], false);
+        frame(vec![button(true)], false);
+        frame(vec![button(false)], false);
+        // İmleç "Diğer uygulamalar" üstünde kalırsa alt menü de açılır
+        frame(vec![egui::Event::PointerMoved(egui::pos2(2.0, 798.0))], false);
+        let before = frame(vec![], false);
+        frame(vec![], true);
+        frame(vec![], true);
+        [before, frame(vec![], true)]
+    }
+
+    #[test]
+    fn commands_stay_put_when_the_apps_arrive() {
+        for y in (20..800).step_by(76) {
+            let [before, after] = text_positions(egui::pos2(100.0 + y as f32, y as f32));
+            // Son yazı yükleniyor satırı
+            let fixed = &before[..before.len() - 1];
+            assert!(fixed.len() > 10, "{fixed:?}");
+            assert_eq!(fixed, &after[..fixed.len()]);
+            let inline = after.iter().filter(|(t, _)| t.starts_with("App ")).count();
+            println!("{y}: {inline}");
+            match y {
+                20 => assert_eq!(inline, SHELL_INLINE),
+                780 => assert_eq!(inline, 0),
+                _ => {}
+            }
+        }
+    }
 }

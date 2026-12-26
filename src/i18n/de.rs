@@ -408,4 +408,5 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Program kaydedilmemiş iş için soru sorabilir", "Das Programm fragt eventuell nach nicht gespeicherter Arbeit"),
     ("{} kapatılamadı, yönetici olarak çalışıyor olabilir", "{} konnte nicht geschlossen werden. Es läuft möglicherweise als Administrator"),
     ("Tekrar dene", "Wiederholen"),
+    ("Uygulamalar yükleniyor…", "Apps werden geladen…"),
 ];
