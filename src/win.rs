@@ -39,6 +39,52 @@ pub struct DriveInfo {
     pub total: u64,
 }
 
+fn locale_info(locale: *const u16, kind: u32) -> String {
+    let mut buf = [0u16; 80];
+    unsafe { windows_sys::Win32::Globalization::GetLocaleInfoEx(locale, kind, buf.as_mut_ptr(), buf.len() as i32) };
+    utf16_until_nul(&buf)
+}
+
+fn region_of(locale: *const u16) -> crate::format::Region {
+    use windows_sys::Win32::Globalization::{LOCALE_SDECIMAL, LOCALE_SGROUPING, LOCALE_STHOUSAND};
+    crate::format::Region {
+        decimal: locale_info(locale, LOCALE_SDECIMAL),
+        group: locale_info(locale, LOCALE_STHOUSAND),
+        rest: if locale_info(locale, LOCALE_SGROUPING).starts_with("3;2") { 2 } else { 3 },
+    }
+}
+
+fn date_time_of(locale: *const u16, t: &chrono::DateTime<chrono::Local>) -> String {
+    use chrono::{Datelike, Timelike};
+    use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
+    let st = windows_sys::Win32::Foundation::SYSTEMTIME {
+        wYear: t.year() as u16,
+        wMonth: t.month() as u16,
+        wDayOfWeek: t.weekday().num_days_from_sunday() as u16,
+        wDay: t.day() as u16,
+        wHour: t.hour() as u16,
+        wMinute: t.minute() as u16,
+        wSecond: t.second() as u16,
+        wMilliseconds: 0,
+    };
+    let (mut date, mut time) = ([0u16; 80], [0u16; 80]);
+    unsafe {
+        GetDateFormatEx(locale, DATE_SHORTDATE, &st, std::ptr::null(), date.as_mut_ptr(), date.len() as i32, std::ptr::null());
+        GetTimeFormatEx(locale, TIME_NOSECONDS, &st, std::ptr::null(), time.as_mut_ptr(), time.len() as i32);
+    }
+    format!("{} {}", utf16_until_nul(&date), utf16_until_nul(&time))
+}
+
+/// Kullanıcının bölge ayarındaki sayı yazımı
+pub fn region() -> crate::format::Region {
+    region_of(std::ptr::null())
+}
+
+/// Kullanıcının bölge ayarındaki kısa tarih ve saat
+pub fn date_time(t: &chrono::DateTime<chrono::Local>) -> String {
+    date_time_of(std::ptr::null(), t)
+}
+
 /// Görev çubuğu düğmesindeki ilerleme: yüzde ve hata olup olmadığı; `None` çubuğu kaldırır.
 /// Gezgin yanıt vermezse çağrı bekleyebilir, bu yüzden ayrı iş parçacığında yapılır.
 pub fn taskbar_progress(hwnd: isize, progress: Option<(u32, bool)>) {
@@ -723,5 +769,20 @@ mod tests {
         assert_eq!(command_exe(r#""C:\Apps\Swift Explorer\SwiftExplorer.exe" "%1""#), Some(PathBuf::from(r"C:\Apps\Swift Explorer\SwiftExplorer.exe")));
         assert_eq!(command_exe(r#""C:\SwiftExplorer.exe""#), Some(PathBuf::from(r"C:\SwiftExplorer.exe")));
         assert_eq!(command_exe(r"C:\SwiftExplorer.exe %1"), None);
+    }
+
+    #[test]
+    fn formats_follow_the_given_locale() {
+        use super::*;
+        use chrono::TimeZone;
+        let t = chrono::Local.with_ymd_and_hms(2024, 3, 5, 14, 7, 9).unwrap();
+        for (name, decimal, group, rest, text) in [("de-DE", ",", ".", 3, "05.03.2024 14:07"), ("en-GB", ".", ",", 3, "05/03/2024 14:07"), ("hi-IN", ".", ",", 2, "")] {
+            let locale = wide(OsStr::new(name));
+            let r = region_of(locale.as_ptr());
+            assert_eq!((r.decimal.as_str(), r.group.as_str(), r.rest), (decimal, group, rest), "{name}");
+            if !text.is_empty() {
+                assert_eq!(date_time_of(locale.as_ptr(), &t), text);
+            }
+        }
     }
 }

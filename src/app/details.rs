@@ -28,7 +28,7 @@ impl App {
         // Sütunlar pencereye göre hesaplanır: ad esner, diğerleri sabit; dar pencerede "Tür" gizlenir
         let avail = ui.available_width();
         let show_type = avail > 620.0;
-        let w_date = 140.0;
+        let w_date = 156.0;
         let w_size = 86.0;
         let w_type = (avail * 0.17).clamp(110.0, 190.0);
         let w_loc = (avail * 0.22).clamp(120.0, 300.0);

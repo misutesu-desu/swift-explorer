@@ -281,6 +281,16 @@ pub fn serve(_ctx: egui::Context) -> bool {
 
 pub fn park(_hwnd: isize) {}
 
+/// Arayüz dilinin sayı yazımı
+pub fn region() -> crate::format::Region {
+    crate::format::Region { decimal: crate::i18n::t(",").into(), group: crate::i18n::t(".").into(), rest: 3 }
+}
+
+/// Arayüz dilinin kısa tarih ve saati
+pub fn date_time(t: &chrono::DateTime<chrono::Local>) -> String {
+    t.format(crate::i18n::t("%d.%m.%Y %H:%M")).to_string()
+}
+
 pub fn taskbar_progress(_hwnd: isize, _progress: Option<(u32, bool)>) {}
 
 pub fn take_parked() -> bool {

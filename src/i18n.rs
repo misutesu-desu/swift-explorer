@@ -495,6 +495,7 @@ static TABLE: &[(&str, &str)] = &[
     ("Aralık", "December"),
     ("{2} {1} {3} {0}, {4}", "{0}, {1} {2}, {3}, {4}"),
     ("%H:%M:%S", "%-I:%M:%S %p"),
+    ("%d.%m.%Y %H:%M", "%-m/%-d/%Y %-I:%M %p"),
     (",", "."),
     (".", ","),
     ("Kullanılamıyor", "Not available"),

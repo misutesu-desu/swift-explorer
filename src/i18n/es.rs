@@ -336,6 +336,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Aralık", "diciembre"),
     ("{2} {1} {3} {0}, {4}", "{0}, {2} de {1} de {3}, {4}"),
     ("%H:%M:%S", "%H:%M:%S"),
+    ("%d.%m.%Y %H:%M", "%-d/%-m/%Y %-H:%M"),
     (",", ","),
     (".", "."),
     ("Kullanılamıyor", "No disponible"),
