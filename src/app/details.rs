@@ -166,7 +166,7 @@ impl App {
                         });
                     }
                     row.col(|ui| {
-                        ui.label(RichText::new(fsutil::format_time(e.modified)).color(weak));
+                        ui.label(RichText::new(crate::format::time(e.modified)).color(weak));
                     });
                     if show_type {
                         row.col(|ui| {
@@ -175,7 +175,7 @@ impl App {
                     }
                     row.col(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let s = if e.is_dir { dir_sizes.get(&e.path).map(|s| fsutil::format_size(*s)).unwrap_or_default() } else { fsutil::format_size(e.size) };
+                            let s = if e.is_dir { dir_sizes.get(&e.path).map(|s| crate::format::size(*s)).unwrap_or_default() } else { crate::format::size(e.size) };
                             ui.label(RichText::new(s).color(weak));
                         });
                     });

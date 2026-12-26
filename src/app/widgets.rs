@@ -66,19 +66,6 @@ pub(super) fn group_header(ui: &mut egui::Ui, rect: Rect, label: &str, open: boo
     resp
 }
 
-/// Türkçe binlik ayracı: 1172 → "1.172"
-pub(super) fn fmt_count(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
-        }
-        out.push(c);
-    }
-    out
-}
-
 pub(super) fn icon_rt(s: &str) -> RichText {
     RichText::new(s).family(egui::FontFamily::Name(ICONS.into()))
 }
@@ -225,15 +212,4 @@ pub(super) fn drop_target_p(painter: &egui::Painter, resp: &egui::Response, targ
         actions.push(Action::DropPaths { paths: p.0.clone(), target: target.to_path_buf(), ctrl, shift });
     }
     hovering
-}
-
-pub(super) fn fmt_secs(s: f64) -> String {
-    let s = s.round() as u64;
-    if s < 60 {
-        crate::i18n::tf("{} sn", &[&s])
-    } else if s < 3600 {
-        crate::i18n::tf("{} dk {} sn", &[&(s / 60), &(s % 60)])
-    } else {
-        crate::i18n::tf("{} sa {} dk", &[&(s / 3600), &((s % 3600) / 60)])
-    }
 }

@@ -20,7 +20,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.label(icon_rt("📚").size(64.0));
                     ui.heading(crate::i18n::tf("{} öğe seçildi", &[&sel.len()]));
-                    ui.label(RichText::new(crate::i18n::tf("Dosyaların toplam boyutu: {}", &[&fsutil::format_size(total)])).weak());
+                    ui.label(RichText::new(crate::i18n::tf("Dosyaların toplam boyutu: {}", &[&crate::format::size(total)])).weak());
                 });
                 return;
             }
@@ -62,13 +62,13 @@ impl App {
                 };
                 row(crate::i18n::t("Tür"), tn);
                 if !e.is_dir {
-                    row(crate::i18n::t("Boyut"), crate::i18n::tf("{}  ({} bayt)", &[&fsutil::format_size(e.size), &e.size]));
+                    row(crate::i18n::t("Boyut"), crate::i18n::tf("{}  ({} bayt)", &[&crate::format::size(e.size), &e.size]));
                 } else if let Some(s) = self.dir_sizes.lock().unwrap().get(&e.path) {
-                    row(crate::i18n::t("Boyut"), fsutil::format_size(*s));
+                    row(crate::i18n::t("Boyut"), crate::format::size(*s));
                 }
-                row(crate::i18n::t("Değiştirme"), fsutil::format_time(e.modified));
+                row(crate::i18n::t("Değiştirme"), crate::format::time(e.modified));
                 if e.created.is_some() {
-                    row(crate::i18n::t("Oluşturma"), fsutil::format_time(e.created));
+                    row(crate::i18n::t("Oluşturma"), crate::format::time(e.created));
                 }
                 row(crate::i18n::t("Konum"), e.path.parent().map(|p| p.display().to_string()).unwrap_or_default());
             });

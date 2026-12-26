@@ -8,6 +8,7 @@ mod command_palette;
 mod config;
 mod details;
 mod dialogs;
+mod file_ops;
 mod files;
 mod glyphs;
 mod grid;
@@ -42,6 +43,7 @@ use crate::win::{self, DriveInfo};
 
 use actions::*;
 use config::*;
+use file_ops::*;
 use files::*;
 use glyphs::*;
 use keys::*;

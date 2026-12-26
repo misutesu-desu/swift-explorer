@@ -42,7 +42,7 @@ impl App {
                         let el = job.started.elapsed().as_secs_f64().max(0.001);
                         let speed = done as f64 / el;
                         let left = if speed > 0.0 { (total - done.min(total)) as f64 / speed } else { 0.0 };
-                        ui.label(RichText::new(crate::i18n::tf("%{}  ·  {}/sn  ·  yaklaşık {} kaldı", &[&format!("{:.0}", frac * 100.0), &fsutil::format_size(speed as u64), &fmt_secs(left)])).small().weak());
+                        ui.label(RichText::new(crate::i18n::tf("%{}  ·  {}/sn  ·  yaklaşık {} kaldı", &[&format!("{:.0}", frac * 100.0), &crate::format::size(speed as u64), &crate::format::duration(left)])).small().weak());
                     }
                 });
                 ui.add_space(6.0);

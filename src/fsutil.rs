@@ -224,28 +224,6 @@ fn wildcard(p: &[char], s: &[char]) -> bool {
 
 // ---------------------------------------------------------------- biçimlendirme
 
-pub fn format_size(n: u64) -> String {
-    const U: [&str; 5] = ["bayt", "KB", "MB", "GB", "TB"];
-    if n < 1024 {
-        return crate::i18n::tf("{} bayt", &[&n]);
-    }
-    let mut v = n as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < U.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    let s = if v < 10.0 { format!("{v:.2}") } else if v < 100.0 { format!("{v:.1}") } else { format!("{v:.0}") };
-    format!("{} {}", s.replace('.', ","), U[i])
-}
-
-pub fn format_time(t: Option<SystemTime>) -> String {
-    match t {
-        Some(t) => chrono::DateTime::<chrono::Local>::from(t).format("%d.%m.%Y %H:%M").to_string(),
-        None => String::new(),
-    }
-}
-
 /// Explorer'ın "Değiştirme tarihi"ne göre grup adları, en yeniden en eskiye
 pub const DATE_GROUPS: [&str; 8] = ["Bugün", "Dün", "Bu haftanın başlarında", "Geçen hafta", "Bu ayın başlarında", "Geçen ay", "Bu yılın başlarında", "Uzun zaman önce"];
 

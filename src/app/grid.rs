@@ -171,9 +171,9 @@ impl App {
                             ui.label(RichText::new(&e.name).strong());
                             ui.label(crate::i18n::tf("Tür: {}", &[&tn]));
                             if !e.is_dir {
-                                ui.label(crate::i18n::tf("Boyut: {}", &[&fsutil::format_size(e.size)]));
+                                ui.label(crate::i18n::tf("Boyut: {}", &[&crate::format::size(e.size)]));
                             }
-                            ui.label(crate::i18n::tf("Değiştirme: {}", &[&fsutil::format_time(e.modified)]));
+                            ui.label(crate::i18n::tf("Değiştirme: {}", &[&crate::format::time(e.modified)]));
                         });
                         if !(NATIVE_MENU && resp.secondary_clicked() && resp.ctx.input(|i| i.modifiers.shift)) {
                             let (p, d) = (e.path.clone(), e.is_dir);

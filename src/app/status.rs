@@ -19,7 +19,7 @@ impl App {
             }
             let count = if t.lists_files() { t.view.len() } else if t.is_pc() { self.drives.lock().unwrap().len() } else { 0 };
             if t.lists_files() || t.is_pc() {
-                ui.label(crate::i18n::tf("{} öğe", &[&fmt_count(count)]));
+                ui.label(crate::i18n::tf("{} öğe", &[&crate::format::count(count)]));
                 bar(ui);
             }
             if t.lists_files() {
@@ -29,7 +29,7 @@ impl App {
                 }
                 if sel > 0 {
                     let size: u64 = t.view.iter().filter(|i| t.selection.contains(i)).map(|&i| t.entries[i].size).sum();
-                    let s = if size > 0 { crate::i18n::tf("{} öğe seçildi  {}", &[&sel, &fsutil::format_size(size)]) } else { crate::i18n::tf("{} öğe seçildi", &[&sel]) };
+                    let s = if size > 0 { crate::i18n::tf("{} öğe seçildi  {}", &[&sel, &crate::format::size(size)]) } else { crate::i18n::tf("{} öğe seçildi", &[&sel]) };
                     ui.label(s);
                     bar(ui);
                 }

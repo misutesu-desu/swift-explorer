@@ -2,6 +2,42 @@
 
 use super::*;
 
+pub(super) const HELP: &[(&str, &str)] = &[
+    ("Enter / çift tık", "Aç"),
+    ("Alt+Sol / Alt+Sağ", "Geri / İleri (farenin yan tuşları da)"),
+    ("Alt+Yukarı / Backspace", "Üst klasör"),
+    ("Ctrl+L / Alt+D / F4", "Adres çubuğu (Tab ile otomatik tamamla)"),
+    ("Ctrl+E / Ctrl+F / F3", "Arama kutusu — yazdıkça filtreler, Enter alt klasörlerde arar ★"),
+    ("Ctrl+C / Ctrl+X / Ctrl+V", "Kopyala / Kes / Yapıştır (Explorer ile karşılıklı)"),
+    ("Ctrl+Z", "Geri al: yeniden adlandırma, taşıma, kopyalama, silme"),
+    ("F2", "Yeniden adlandır (yerinde)"),
+    ("F2 (birden çok öğe seçiliyken)", "Toplu yeniden adlandır: bul ve değiştir, numara, tarih ★"),
+    ("Del / Shift+Del", "Geri dönüşüm kutusuna / kalıcı sil"),
+    ("Ctrl+Shift+N", "Yeni klasör"),
+    ("Ctrl+A", "Tümünü seç"),
+    ("Shift+ok / Ctrl+Boşluk", "Aralık seç / tek tek seç"),
+    ("Harf yazmak", "O harfle başlayan öğeye atla"),
+    ("Alt+Enter", "Özellikler"),
+    ("Alt+P", "Ayrıntılar / önizleme bölmesi"),
+    ("Ctrl+Shift+1…6", "Çok büyük … ayrıntılar görünümü"),
+    ("Ctrl+fare tekerleği", "Simge boyutunu değiştir"),
+    ("Ctrl+T / Ctrl+W", "Yeni sekme / sekmeyi kapat"),
+    ("Ctrl+Tab / Ctrl+1…9", "Sekmeler arası geçiş"),
+    ("Ctrl+N", "Yeni pencere"),
+    ("Ctrl+Shift+P", "Komut paleti: bütün komutları adıyla ara ★"),
+    ("Ctrl+Shift+S", "Çift bölme: iki klasör yan yana ★"),
+    ("F6", "Çift bölmede öbür bölmeye geç ★"),
+    ("Shift+sağ tık / Shift+F10", "Windows'un tam sağ tık menüsü"),
+    ("Orta tık", "Klasörü yeni sekmede aç / sekmeyi kapat ★"),
+    ("Sürükle-bırak", "Aynı sürücü: taşı, farklı sürücü: kopyala (Ctrl: kopyala, Shift: taşı)"),
+    ("Ctrl+Shift+C", "Yolu kopyala"),
+    ("Ctrl+D", "Hızlı erişime sabitle ★"),
+    ("Ctrl+H", "Gizli öğeleri göster/gizle ★"),
+    ("F5 / Ctrl+R", "Yenile"),
+    ("F11", "Tam ekran"),
+    ("Esc", "Aramayı kapat / filtreyi temizle / seçimi kaldır"),
+];
+
 pub(super) fn is_digit_key(k: Key) -> bool {
     matches!(k, Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9)
 }
