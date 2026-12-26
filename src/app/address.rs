@@ -74,11 +74,10 @@ impl App {
                 }
                 if submit {
                     let p = expand_path(t.filter.trim());
-                    if t.is_home() && (p.exists() || !t.is_pc()) {
+                    // Giriş'te aranacak klasör yok, Bu bilgisayar'da ise yalnızca tam yol gidilecek yerdir
+                    if t.is_home() && (!t.is_pc() || p.is_absolute()) {
                         t.filter.clear();
-                        if p.exists() {
-                            actions.push(Action::Navigate(p));
-                        }
+                        actions.push(Action::Navigate(p));
                     } else if t.search.is_none() {
                         actions.push(Action::StartSearch);
                     }
@@ -170,7 +169,7 @@ impl App {
                 // "cmd", "powershell", "terminal"…: aynı adda bir alt klasör yoksa o klasörde terminal aç
                 let dir = if self.tab().is_home() { dirs::home_dir().unwrap_or_default() } else { self.tab().path.clone() };
                 let (name, args) = s.split_once(char::is_whitespace).map_or((s.as_str(), ""), |(n, a)| (n, a.trim()));
-                if win::is_terminal(name) && !dir.join(&s).is_dir() {
+                if win::is_terminal(name) && !self.tab().entries.iter().any(|e| e.is_dir && e.name.eq_ignore_ascii_case(&s)) {
                     actions.push(Action::RunTerminal { name: name.to_string(), args: args.to_string(), dir });
                 } else {
                     navigate_to = Some(expand_path(&s));
