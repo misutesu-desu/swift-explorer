@@ -866,7 +866,7 @@ impl Planner<'_> {
     fn child(&mut self, src: &Path, dst: PathBuf, inherit: Option<Conflict>, fresh: bool, at: &mut Source, source: usize) -> io::Result<()> {
         self.job.interrupted()?;
         // Kendi başına başka yere taşınıyor
-        if self.leaving.contains(src) {
+        if !self.leaving.is_empty() && self.leaving.contains(&taken_key(src)) {
             return Ok(());
         }
         let md = fs::symlink_metadata(src)?;
@@ -1203,7 +1203,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
         let Place::At { dst, new, inherit } = place else { continue };
         // Aynı sürücüde taşıma: anında yeniden adlandırma. Var olan klasörle ise birleştirilir.
         // İçinden kopyalanmayı bekleyen bir öğe varsa klasör yerinde kalmalı.
-        if cut && (new || !real_dir) && !plan.around_leaving.contains(&s) && fs::rename(&s, &dst).is_ok() {
+        if cut && (new || !real_dir) && !plan.around_leaving.contains(&taken_key(&s)) && fs::rename(&s, &dst).is_ok() {
             if real_dir {
                 plan.moved_dirs.insert(taken_key(&dst));
             } else {
@@ -1215,7 +1215,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
         }
         if cut {
             for dir in parent.ancestors() {
-                if !plan.around_leaving.insert(dir.to_path_buf()) {
+                if !plan.around_leaving.insert(taken_key(dir)) {
                     break;
                 }
             }
@@ -1239,7 +1239,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
         }
         sources.push(at);
         if cut {
-            plan.leaving.insert(s);
+            plan.leaving.insert(taken_key(&s));
         }
         if stop {
             break;
@@ -2156,7 +2156,9 @@ mod tests {
         put(root.join("b/foo/kalan"), "k");
         fs::create_dir_all(root.join("a")).unwrap();
         // y, dolu bir klasörle birleştiği için kopyalanarak taşınır; ardından foo'nun kendisi gider
-        let pairs = vec![(root.join("to/foo/sub"), root.join("b/foo/sub")), (root.join("to/foo"), root.join("a/foo"))];
+        // Windows'ta aynı klasör iki farklı yazılmış olabilir
+        let written = if cfg!(windows) { "to/Foo/sub" } else { "to/foo/sub" };
+        let pairs = vec![(root.join(written), root.join("b/foo/sub")), (root.join("to/foo"), root.join("a/foo"))];
         put(root.join("to/foo/sub/y"), "s");
         put(root.join("b/foo/sub/eski"), "e");
         let job = spawn_moves(pairs, egui::Context::default());
