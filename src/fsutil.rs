@@ -1,7 +1,7 @@
 //! Dosya sistemi tarafı: girdiler, sıralama, desen eşleme, arka plan yükleyici/arama/işler.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -566,6 +566,20 @@ pub enum Conflict {
     Skip,
 }
 
+/// Aktarımda hedefte zaten bulunan öğeler için kararlar
+pub struct Decisions {
+    /// Kaynak yoluna göre. Hedef klasörün kendi yolu, içindeki bütün çakışmalar için geçerlidir.
+    pub each: HashMap<PathBuf, Conflict>,
+    /// Kararı olmayanlar, örneğin sorulduktan sonra hedefte beliren bir dosya
+    pub other: Conflict,
+}
+
+impl From<Conflict> for Decisions {
+    fn from(other: Conflict) -> Decisions {
+        Decisions { each: HashMap::new(), other }
+    }
+}
+
 pub struct Job {
     pub label: String,
     pub kind: JobKind,
@@ -679,8 +693,12 @@ impl Job {
 
 /// Hedefte aynı adda öğe varsa Explorer gibi "ad - Kopya", "ad - Kopya (2)" üretir.
 pub fn unique_destination(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
+    free_name(dir, name, is_dir, |p| p.exists())
+}
+
+fn free_name(dir: &Path, name: &str, is_dir: bool, used: impl Fn(&Path) -> bool) -> PathBuf {
     let candidate = dir.join(name);
-    if !candidate.exists() {
+    if !used(&candidate) {
         return candidate;
     }
     let p = Path::new(name);
@@ -695,70 +713,184 @@ pub fn unique_destination(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     for n in 1.. {
         let suffix = if n == 1 { crate::i18n::t(" - Kopya").to_string() } else { crate::i18n::tf(" - Kopya ({})", &[&n]) };
         let c = dir.join(format!("{stem}{suffix}{ext}"));
-        if !c.exists() {
+        if !used(&c) {
             return c;
         }
     }
     unreachable!()
 }
 
-fn tree_size(p: &Path, cancel: &AtomicBool) -> u64 {
-    match fs::symlink_metadata(p) {
-        Ok(md) if md.is_dir() => dir_size(p, cancel),
-        Ok(md) => md.len(),
-        Err(_) => 0,
+/// Aktarılacak tek dosya
+struct CopyTask {
+    src: PathBuf,
+    dst: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    /// Ait olduğu `Source`
+    source: usize,
+    /// Dosya, aktarılması istenen öğenin kendisi
+    top: bool,
+    /// Hedefte bu adda öğe yoktu
+    new: bool,
+    /// Bitince geri alma için kaydedilir; üst klasörü de yeniyse o klasörün kaydı yeter
+    record: bool,
+}
+
+/// Aktarılması istenen her öğe
+struct Source {
+    path: PathBuf,
+    /// Hedefte önceden olmayan en üst öğeler, geri alma yalnızca bunlara dokunur
+    created: Vec<(PathBuf, PathBuf)>,
+    /// Gezilen kaynak klasörler, üstteki önce
+    dirs: Vec<PathBuf>,
+    new_dirs: Vec<PathBuf>,
+    /// Hedefte karşılığı olduğu için kopyalanmayan ama taşımada silinebilecek dosyalar
+    dropped: Vec<PathBuf>,
+    /// Kullanıcı bazı dosyaların kaynakta kalmasını istedi
+    skipped: bool,
+    /// Bir şey kopyalanamadı: taşımada kaynağa dokunulmaz
+    incomplete: bool,
+    /// Kendisi aktarılamadı ya da iş iptal edildi
+    failed: bool,
+}
+
+enum Place {
+    At { dst: PathBuf, new: bool, inherit: Option<Conflict> },
+    Skip,
+    /// Kaynak ve hedef diskte aynı dosya
+    Itself,
+    /// Hedefin kendi klasör şifresi var, kaynağınki onun yerine geçemez
+    Marker,
+}
+
+/// Kopyalamadan önce hangi dosyanın nereye gideceğini çıkarır ve hedef klasörleri oluşturur
+struct Planner<'a> {
+    job: &'a Job,
+    decisions: &'a Decisions,
+    tasks: Vec<CopyTask>,
+    /// Bu işin yazacağı adlar. Farklı klasörlerden gelen aynı adlı iki dosya birbirini ezmesin.
+    taken: HashSet<PathBuf>,
+}
+
+fn taken_key(p: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(p.to_string_lossy().to_lowercase())
+    } else {
+        p.to_path_buf()
     }
 }
 
-/// `written`: diske indirilecek dosyalar, bkz. `sync_to_disk`. `created`: hedefte önceden olmayan
-/// en üst öğeler, geri alma yalnızca bunlara dokunur; `None` ise üst klasörün kendisi yenidir.
-/// Dönen `false` bir şeyin kopyalanamadığını söyler: taşımada kaynak o zaman silinmez.
-fn copy_tree(src: &Path, dst: &Path, job: &Job, written: &mut Vec<PathBuf>, mut created: Option<&mut Vec<(PathBuf, PathBuf)>>) -> io::Result<bool> {
-    job.interrupted()?;
-    let md = fs::symlink_metadata(src)?;
-    let attrs = attributes(src, &md);
-    let new = !dst.exists();
-    if attrs & ATTR_DIR != 0 {
+impl Planner<'_> {
+    fn free_name(&self, wanted: &Path, is_dir: bool) -> PathBuf {
+        let name = wanted.file_name().unwrap_or_default().to_string_lossy();
+        free_name(wanted.parent().unwrap_or(Path::new("")), &name, is_dir, |p| self.taken.contains(&taken_key(p)) || p.exists())
+    }
+
+    /// `fresh`: hedefin üst klasörü bu işte oluşturuldu, içinde bir şey olamaz
+    fn resolve(&self, src: &Path, is_dir: bool, dst: PathBuf, inherit: Option<Conflict>, fresh: bool) -> Place {
+        let planned = self.taken.contains(&taken_key(&dst));
+        if !planned {
+            if fresh || !dst.exists() {
+                return Place::At { dst, new: true, inherit };
+            }
+            if crate::win::same_file(src, &dst) {
+                return Place::Itself;
+            }
+            if crate::folder_lock::is_marker(src) {
+                return Place::Marker;
+            }
+        }
+        let explicit = self.decisions.each.get(src).copied();
+        let choice = if is_dir && !planned && dst.is_dir() {
+            explicit.unwrap_or(Conflict::Replace)
+        } else {
+            match explicit.or(inherit).unwrap_or(self.decisions.other) {
+                Conflict::Replace if planned => Conflict::KeepBoth,
+                c => c,
+            }
+        };
+        match choice {
+            Conflict::Skip => Place::Skip,
+            Conflict::Replace => Place::At { dst, new: false, inherit: explicit.or(inherit) },
+            Conflict::KeepBoth => Place::At { dst: self.free_name(&dst, is_dir), new: true, inherit },
+        }
+    }
+
+    fn child(&mut self, src: &Path, dst: PathBuf, inherit: Option<Conflict>, fresh: bool, at: &mut Source, source: usize) -> io::Result<()> {
+        self.job.interrupted()?;
+        let md = fs::symlink_metadata(src)?;
+        let is_dir = attributes(src, &md) & ATTR_DIR != 0;
+        match self.resolve(src, is_dir, dst, inherit, fresh) {
+            Place::At { dst, new, inherit } => self.place(src, &md, dst, new, inherit, new && !fresh, at, source, false)?,
+            Place::Skip => at.skipped = true,
+            Place::Itself => at.incomplete = true,
+            Place::Marker => at.dropped.push(src.to_path_buf()),
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place(&mut self, src: &Path, md: &fs::Metadata, dst: PathBuf, new: bool, inherit: Option<Conflict>, record: bool, at: &mut Source, source: usize, top: bool) -> io::Result<()> {
+        self.job.interrupted()?;
+        let attrs = attributes(src, md);
+        if attrs & ATTR_DIR == 0 {
+            self.taken.insert(taken_key(&dst));
+            self.tasks.push(CopyTask { src: src.to_path_buf(), dst, len: md.len(), modified: md.modified().ok(), source, top, new, record });
+            return Ok(());
+        }
         if attrs & ATTR_REPARSE != 0 {
             // Bağlantı noktalarını izleme: sonsuz döngü riski
-            if job.cut {
-                job.err(crate::i18n::tf("{}: bağlantı taşınmadı, kaynakta bırakıldı", &[&src.display()]));
+            if self.job.cut {
+                self.job.err(crate::i18n::tf("{}: bağlantı taşınmadı, kaynakta bırakıldı", &[&src.display()]));
             }
-            return Ok(false);
+            at.incomplete = true;
+            return Ok(());
         }
-        fs::create_dir_all(dst)?;
+        fs::create_dir_all(&dst)?;
         if new {
-            if let Some(c) = created.take() {
-                c.push((src.to_path_buf(), dst.to_path_buf()));
-            }
+            at.new_dirs.push(dst.clone());
         }
-        let mut complete = true;
+        if record {
+            at.created.push((src.to_path_buf(), dst.clone()));
+        }
+        at.dirs.push(src.to_path_buf());
         for de in fs::read_dir(src)? {
             let de = de?;
-            match copy_tree(&de.path(), &dst.join(de.file_name()), job, written, created.as_deref_mut()) {
-                Ok(c) => complete &= c,
+            match self.child(&de.path(), dst.join(de.file_name()), inherit, new, at, source) {
+                Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
                 Err(e) => {
-                    job.err(format!("{}: {e}", de.path().display()));
-                    complete = false;
+                    self.job.err(format!("{}: {e}", de.path().display()));
+                    at.incomplete = true;
                 }
             }
         }
-        return Ok(complete);
+        Ok(())
     }
-    *job.current.lock().unwrap() = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let len = md.len();
-    if len < 32 * 1024 * 1024 {
-        fs::copy(src, dst)?; // CopyFileExW: küçük dosyalar için en hızlısı
-        job.done.fetch_add(len, Relaxed);
+}
+
+/// Bundan büyük dosyalar parça parça kopyalanır: ilerleme görünür, iptal hemen işler
+const BIG_FILE: u64 = 32 * 1024 * 1024;
+
+fn copy_file(t: &CopyTask, job: &Job) -> io::Result<()> {
+    job.interrupted()?;
+    // Uzun işte plan eskimiş olabilir; araya giren dosyanın üzerine yazma
+    if t.new && t.dst.exists() {
+        let name = t.dst.file_name().unwrap_or_default().to_string_lossy();
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, crate::i18n::tf("\"{}\" adında bir öğe zaten var", &[&name])));
+    }
+    *job.current.lock().unwrap() = t.src.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if t.len < BIG_FILE {
+        fs::copy(&t.src, &t.dst)?; // CopyFileExW: küçük dosyalar için en hızlısı
+        job.done.fetch_add(t.len, Relaxed);
     } else {
-        let mut r = fs::File::open(src)?;
-        let mut w = fs::File::create(dst)?;
+        let mut r = fs::File::open(&t.src)?;
+        let mut w = fs::File::create(&t.dst)?;
         let mut buf = vec![0u8; 4 * 1024 * 1024];
         loop {
             if let Err(e) = job.interrupted() {
                 drop(w);
-                let _ = fs::remove_file(dst);
+                let _ = fs::remove_file(&t.dst);
                 return Err(e);
             }
             let n = r.read(&mut buf)?;
@@ -768,23 +900,19 @@ fn copy_tree(src: &Path, dst: &Path, job: &Job, written: &mut Vec<PathBuf>, mut 
             w.write_all(&buf[..n])?;
             job.done.fetch_add(n as u64, Relaxed);
         }
-        if let Ok(t) = md.modified() {
-            let _ = w.set_modified(t);
+        if let Some(m) = t.modified {
+            let _ = w.set_modified(m);
         }
     }
     job.files.fetch_add(1, Relaxed);
-    written.push(dst.to_path_buf());
-    if let (true, Some(c)) = (new, created) {
-        c.push((src.to_path_buf(), dst.to_path_buf()));
-    }
-    Ok(true)
+    Ok(())
 }
 
 /// Yazılanları işletim sisteminin önbelleğinden diske indirir, terminaldeki `sync` gibi.
 /// Bu olmadan iş bittiğinde veri hâlâ bellekte olabilir; USB bellek o anda çıkarılırsa
 /// dosyalar yarım ya da boş kalır.
 #[cfg(windows)]
-fn sync_to_disk(written: &[PathBuf], _dest: &Path) -> Vec<String> {
+fn sync_to_disk(written: &[PathBuf], _dests: &HashSet<PathBuf>) -> Vec<String> {
     written.par_iter().filter_map(|f| flush_file(f).err().map(|e| format!("{}: {e}", f.display()))).collect()
 }
 
@@ -813,95 +941,183 @@ fn flush_file(p: &Path) -> io::Result<()> {
 /// syncfs hedefin bulunduğu dosya sisteminin tamamını tek çağrıda yazar; dosya dosya fsync'ten
 /// çok daha hızlı. Aynı sürücüdeki yeniden adlandırmalar da böylece kalıcı olur.
 #[cfg(not(windows))]
-fn sync_to_disk(_written: &[PathBuf], dest: &Path) -> Vec<String> {
+fn sync_to_disk(_written: &[PathBuf], dests: &HashSet<PathBuf>) -> Vec<String> {
     use std::os::fd::AsRawFd;
-    let d = match fs::File::open(dest) {
-        Ok(d) => d,
-        Err(e) => return vec![format!("{}: {e}", dest.display())],
-    };
-    if unsafe { libc::syncfs(d.as_raw_fd()) } == 0 {
-        vec![]
-    } else {
-        vec![format!("{}: {}", dest.display(), io::Error::last_os_error())]
+    use std::os::unix::fs::MetadataExt;
+    let mut devices = HashSet::new();
+    let mut errors = Vec::new();
+    for dest in dests {
+        let synced = fs::File::open(dest).and_then(|d| {
+            if !devices.insert(d.metadata()?.dev()) || unsafe { libc::syncfs(d.as_raw_fd()) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+        if let Err(e) = synced {
+            errors.push(format!("{}: {e}", dest.display()));
+        }
     }
+    errors
 }
 
-pub fn spawn_transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool, conflict: Conflict, ctx: egui::Context) -> Arc<Job> {
+pub fn spawn_transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool, decisions: impl Into<Decisions>, ctx: egui::Context) -> Arc<Job> {
     let verb = if cut { crate::i18n::t("Taşınıyor") } else { crate::i18n::t("Kopyalanıyor") };
     let dest_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dest.to_string_lossy().into_owned());
     let mut job = Job::new(crate::i18n::tf("{}: {} öğe → {}", &[&verb, &srcs.len(), &dest_name]), JobKind::Transfer);
     Arc::get_mut(&mut job).unwrap().cut = cut;
     let j = job.clone();
+    let decisions = decisions.into();
     thread::spawn(move || {
-        let mut remaining = Vec::new();
-        for s in srcs {
-            let Some(name) = s.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-            if dest.starts_with(&s) {
-                j.err(crate::i18n::tf("{}: klasör kendi içine kopyalanamaz", &[&name]));
-                continue;
-            }
-            let same_dir = s.parent() == Some(dest.as_path());
-            if cut && same_dir {
-                continue;
-            }
-            let is_dir = s.is_dir();
-            let plain = dest.join(&name);
-            let target = if same_dir {
-                unique_destination(&dest, &name, is_dir)
-            } else if plain.exists() {
-                match conflict {
-                    Conflict::KeepBoth => unique_destination(&dest, &name, is_dir),
-                    Conflict::Replace => plain,
-                    Conflict::Skip => continue,
-                }
-            } else {
-                plain
-            };
-            // Aynı sürücüde taşıma: anında yeniden adlandırma
-            if cut && fs::rename(&s, &target).is_ok() {
-                j.files.fetch_add(1, Relaxed);
-                j.pairs.lock().unwrap().push((s, target));
-                continue;
-            }
-            remaining.push((s, target));
-        }
-        let total: u64 = remaining.par_iter().map(|(s, _)| tree_size(s, &j.cancel)).sum();
-        j.total.store(total, Relaxed);
-        let mut written = Vec::new();
-        let mut copied = Vec::new();
-        let mut checks = 0;
-        for (s, target) in remaining {
-            let mut created = Vec::new();
-            match copy_tree(&s, &target, &j, &mut written, Some(&mut created)) {
-                Ok(complete) => copied.push((s, created, complete)),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
-                Err(e) => j.path_err(&s, Retry::Transfer { dest: dest.clone(), cut }, format!("{}: {e}", s.display()), &mut checks),
-            }
-        }
-        j.syncing.store(true, Relaxed);
-        ctx.request_repaint();
-        let sync_errors = sync_to_disk(&written, &dest);
-        let synced = sync_errors.is_empty();
-        for e in sync_errors {
-            j.err(e);
-        }
-        for (s, created, complete) in copied {
-            if cut {
-                // Kaynak ancak tamamı kopyalanıp diske yazıldıktan sonra silinir
-                if !synced || !complete {
-                    continue;
-                }
-                let r = if s.is_dir() { fs::remove_dir_all(&s) } else { fs::remove_file(&s) };
-                if let Err(e) = r {
-                    j.path_err(&s, Retry::RemoveSource, format!("{}: {e}", s.display()), &mut checks);
-                }
-            }
-            j.pairs.lock().unwrap().extend(created);
-        }
+        let items = srcs.into_iter().filter_map(|s| s.file_name().map(|n| dest.join(n)).map(|d| (s, d))).collect();
+        transfer(&j, items, &decisions, &ctx);
         j.finish();
         ctx.request_repaint();
     });
     job
+}
+
+/// `items`: kaynak ve istenen hedef yolu
+fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, ctx: &egui::Context) {
+    let cut = j.cut;
+    let mut plan = Planner { job: j, decisions, tasks: Vec::new(), taken: HashSet::new() };
+    let mut sources: Vec<Source> = Vec::new();
+    let mut dests: HashSet<PathBuf> = HashSet::new();
+    let mut same_dirs: HashMap<(PathBuf, PathBuf), bool> = HashMap::new();
+    let mut checks = 0;
+    for (s, wanted) in items {
+        let (Some(parent), Some(dest), Some(name)) = (s.parent(), wanted.parent(), s.file_name()) else { continue };
+        if !dests.contains(dest) {
+            dests.insert(dest.to_path_buf());
+        }
+        // Yol farklı yazılmış ya da bir bağlantıdan geçiyor olabilir; diskteki kimliğe de bakılır
+        let real_dir = fs::symlink_metadata(&s).is_ok_and(|m| m.is_dir());
+        if dest.starts_with(&s) || real_dir && dest.ancestors().any(|a| crate::win::same_file(a, &s)) {
+            j.err(crate::i18n::tf("{}: klasör kendi içine kopyalanamaz", &[&name.to_string_lossy()]));
+            continue;
+        }
+        let same_dir = *same_dirs
+            .entry((parent.to_path_buf(), dest.to_path_buf()))
+            .or_insert_with(|| parent == dest || crate::win::same_file(parent, dest));
+        if cut && same_dir {
+            continue;
+        }
+        let is_dir = s.is_dir();
+        let place = if same_dir {
+            Place::At { dst: plan.free_name(&wanted, is_dir), new: true, inherit: None }
+        } else {
+            let inherit = decisions.each.get(dest).copied();
+            plan.resolve(&s, is_dir, wanted, inherit, false)
+        };
+        let Place::At { dst, new, inherit } = place else { continue };
+        // Aynı sürücüde taşıma: anında yeniden adlandırma. Var olan klasörle ise birleştirilir.
+        if cut && (new || !real_dir) && fs::rename(&s, &dst).is_ok() {
+            if !real_dir {
+                plan.taken.insert(taken_key(&dst));
+            }
+            j.files.fetch_add(1, Relaxed);
+            j.pairs.lock().unwrap().push((s, dst));
+            continue;
+        }
+        let mut at = Source {
+            path: s.clone(),
+            created: Vec::new(),
+            dirs: Vec::new(),
+            new_dirs: Vec::new(),
+            dropped: Vec::new(),
+            skipped: false,
+            incomplete: false,
+            failed: false,
+        };
+        let retry = Retry::Transfer { dest: dest_of(&dst), cut };
+        let r = fs::symlink_metadata(&s).and_then(|md| plan.place(&s, &md, dst, new, inherit, new, &mut at, sources.len(), true));
+        let stop = matches!(&r, Err(e) if e.kind() == io::ErrorKind::Interrupted);
+        if let Err(e) = r {
+            at.failed = true;
+            if !stop {
+                j.path_err(&s, retry, format!("{}: {e}", s.display()), &mut checks);
+            }
+        }
+        sources.push(at);
+        if stop {
+            break;
+        }
+    }
+    let tasks = plan.tasks;
+    j.total.store(tasks.iter().map(|t| t.len).sum(), Relaxed);
+    let results: Vec<io::Result<()>> = tasks.iter().map(|t| copy_file(t, j)).collect();
+
+    let mut written = Vec::new();
+    // Taşımada yalnızca bir kısmı kalacak kaynakların silinecek dosyaları
+    let mut copied: Vec<Vec<PathBuf>> = sources.iter().map(|_| Vec::new()).collect();
+    for (t, r) in tasks.into_iter().zip(results) {
+        let at = &mut sources[t.source];
+        match r {
+            Ok(()) => {
+                if t.record {
+                    at.created.push((t.src.clone(), t.dst.clone()));
+                }
+                if cut && at.skipped {
+                    copied[t.source].push(t.src);
+                }
+                written.push(t.dst);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => at.failed = true,
+            Err(e) if t.top => {
+                at.failed = true;
+                j.path_err(&t.src, Retry::Transfer { dest: dest_of(&t.dst), cut }, format!("{}: {e}", t.src.display()), &mut checks);
+            }
+            Err(e) => {
+                at.incomplete = true;
+                j.err(format!("{}: {e}", t.src.display()));
+            }
+        }
+    }
+    if j.cancel.load(Relaxed) {
+        // Klasörler dosyalardan önce oluşturuldu; sırası gelmeyenler hedefte boş kalmasın
+        for d in sources.iter().filter(|s| s.failed).flat_map(|s| s.new_dirs.iter().rev()) {
+            let _ = fs::remove_dir(d);
+        }
+    }
+    j.syncing.store(true, Relaxed);
+    ctx.request_repaint();
+    let sync_errors = sync_to_disk(&written, &dests);
+    let synced = sync_errors.is_empty();
+    for e in sync_errors {
+        j.err(e);
+    }
+    for (at, files) in sources.into_iter().zip(copied) {
+        if at.failed {
+            continue;
+        }
+        if cut {
+            // Kaynak ancak tamamı kopyalanıp diske yazıldıktan sonra silinir
+            if !synced || at.incomplete {
+                continue;
+            }
+            if at.skipped {
+                for f in files.into_iter().chain(at.dropped) {
+                    if let Err(e) = fs::remove_file(&f) {
+                        j.path_err(&f, Retry::RemoveSource, format!("{}: {e}", f.display()), &mut checks);
+                    }
+                }
+                // İçinde atlanan dosya kalan klasör boş olmadığı için silinmez
+                for d in at.dirs.iter().rev() {
+                    let _ = fs::remove_dir(d);
+                }
+            } else {
+                let r = if at.path.is_dir() { fs::remove_dir_all(&at.path) } else { fs::remove_file(&at.path) };
+                if let Err(e) = r {
+                    j.path_err(&at.path, Retry::RemoveSource, format!("{}: {e}", at.path.display()), &mut checks);
+                }
+            }
+        }
+        j.pairs.lock().unwrap().extend(at.created);
+    }
+}
+
+fn dest_of(target: &Path) -> PathBuf {
+    target.parent().unwrap_or(target).to_path_buf()
 }
 
 /// Hedef klasörde aynı adı taşıyan öğeler (aynı klasöre yapıştırma hariç)
@@ -1280,7 +1496,7 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
     }
-    fn transfer(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool) -> Arc<Job> {
+    fn run(srcs: Vec<PathBuf>, dest: PathBuf, cut: bool) -> Arc<Job> {
         let job = spawn_transfer(srcs, dest, cut, Conflict::Replace, egui::Context::default());
         while !job.finished.load(Relaxed) {
             thread::sleep(Duration::from_millis(5));
@@ -1298,7 +1514,7 @@ mod tests {
         fs::create_dir_all(dest.join("project/report.txt")).unwrap();
         fs::write(src.join("report.txt"), b"new").unwrap();
         fs::write(src.join("other.txt"), b"other").unwrap();
-        let job = transfer(vec![src.clone()], dest.clone(), true);
+        let job = run(vec![src.clone()], dest.clone(), true);
         assert!(!job.errors.lock().unwrap().is_empty());
         assert_eq!(fs::read(src.join("report.txt")).unwrap(), b"new");
         assert!(src.join("other.txt").exists());
@@ -1316,10 +1532,79 @@ mod tests {
         fs::write(dest.join("project/old.txt"), b"old").unwrap();
         fs::write(src.join("new.txt"), b"new").unwrap();
         fs::write(src.join("sub/deep.txt"), b"deep").unwrap();
-        let job = transfer(vec![src], dest.clone(), false);
+        let job = run(vec![src], dest.clone(), false);
         let mut made: Vec<PathBuf> = job.pairs.lock().unwrap().iter().map(|(_, d)| d.clone()).collect();
         made.sort();
         assert_eq!(made, [dest.join("project/new.txt"), dest.join("project/sub")]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_never_copied_over_itself() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-self-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, dest) = (root.join("from"), root.join("to"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        // 32 MB üstü dosya hedefi önce sıfırlar: kendisiyle ezilirse içeriği gider
+        let big = src.join("big.bin");
+        fs::write(&big, vec![7u8; BIG_FILE as usize + 1]).unwrap();
+        fs::hard_link(&big, dest.join("big.bin")).unwrap();
+        let job = run(vec![big.clone()], dest.clone(), false);
+        assert!(job.errors.lock().unwrap().is_empty());
+        assert_eq!(fs::metadata(&big).unwrap().len(), BIG_FILE + 1);
+        assert_eq!(fs::read(&big).unwrap()[0], 7);
+        assert!(crate::win::same_file(&src, &src.join("../from")));
+        assert!(!crate::win::same_file(&src, &dest));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn same_named_files_from_two_folders_are_both_kept() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-twins-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["a", "b", "to"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("a/x.txt"), b"a").unwrap();
+        fs::write(root.join("b/x.txt"), b"b").unwrap();
+        for cut in [false, true] {
+            let dest = root.join("to");
+            run(vec![root.join("a/x.txt"), root.join("b/x.txt")], dest.clone(), cut);
+            let mut all: Vec<Vec<u8>> = fs::read_dir(&dest).unwrap().map(|e| fs::read(e.unwrap().path()).unwrap()).collect();
+            all.sort();
+            assert_eq!(all, [b"a", b"b"]);
+            fs::remove_dir_all(&dest).unwrap();
+            fs::create_dir_all(&dest).unwrap();
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn each_file_follows_its_own_decision() {
+        let root = std::env::temp_dir().join(format!("swift-explorer-decide-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, dest) = (root.join("from/project"), root.join("to"));
+        let out = dest.join("project");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        for n in ["take", "keep", "both"] {
+            fs::write(src.join(n), b"new").unwrap();
+            fs::write(out.join(n), b"old").unwrap();
+        }
+        fs::write(src.join("free"), b"new").unwrap();
+        let each = [("take", Conflict::Replace), ("keep", Conflict::Skip)].into_iter().map(|(n, c)| (src.join(n), c)).collect();
+        // Taşımada yalnızca tutulmasına karar verilen dosya kaynakta kalır
+        let job = spawn_transfer(vec![src.clone()], dest, true, Decisions { each, other: Conflict::KeepBoth }, egui::Context::default());
+        while !job.finished.load(Relaxed) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*job.errors.lock().unwrap(), Vec::<String>::new());
+        let read = |n: &str| String::from_utf8(fs::read(out.join(n)).unwrap()).unwrap();
+        assert_eq!([read("take"), read("keep"), read("both"), read("free")], ["new", "old", "old", "new"]);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 5);
+        let left: Vec<_> = fs::read_dir(&src).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["keep"]);
         fs::remove_dir_all(&root).unwrap();
     }
 

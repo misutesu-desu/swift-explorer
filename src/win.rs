@@ -180,6 +180,26 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     (ok != 0).then_some((avail, total))
 }
 
+/// İki yol diskte aynı dosya ya da klasör mü. Büyük/küçük harf farkı, bağlantı noktası ve
+/// sabit bağlantı yüzünden yollara bakmak yetmez.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS};
+    let id = |p: &Path| {
+        let f = std::fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p).ok()?;
+        let mut i: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle().cast(), &mut i) } != 0;
+        let index = (i.nFileIndexHigh, i.nFileIndexLow);
+        // Bazı ağ sürücüleri kimlik vermez
+        (ok && index != (0, 0)).then_some((i.dwVolumeSerialNumber, index, i.nFileSizeHigh, i.nFileSizeLow, filetime_u64(i.ftCreationTime)))
+    };
+    match (id(a), id(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y),
+    }
+}
+
 /// Windows'un kendi "Özellikler" penceresini açar.
 pub fn show_properties(path: &Path) {
     let file = wide(path.as_os_str());
