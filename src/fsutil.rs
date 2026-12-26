@@ -776,6 +776,8 @@ struct CopyTask {
 
 /// Aktarılması istenen her öğe
 struct Source {
+    /// İşteki sırası
+    item: usize,
     /// Hedefte önceden olmayan en üst öğeler, geri alma yalnızca bunlara dokunur
     created: Vec<(PathBuf, PathBuf)>,
     /// Gezilen kaynak klasörler, üstteki önce
@@ -1173,7 +1175,8 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
     let mut dests: HashSet<PathBuf> = HashSet::new();
     let mut same_dirs: HashMap<(PathBuf, PathBuf), bool> = HashMap::new();
     let mut checks = 0;
-    for (s, wanted) in items {
+    let mut moved: Vec<(usize, (PathBuf, PathBuf))> = Vec::new();
+    for (item, (s, wanted)) in items.into_iter().enumerate() {
         let (Some(parent), Some(dest), Some(name)) = (s.parent(), wanted.parent(), s.file_name()) else { continue };
         if !dests.contains(dest) {
             dests.insert(dest.to_path_buf());
@@ -1207,7 +1210,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
                 plan.taken.insert(taken_key(&dst));
             }
             j.files.fetch_add(1, Relaxed);
-            j.pairs.lock().unwrap().push((s, dst));
+            moved.push((item, (s, dst)));
             continue;
         }
         if cut {
@@ -1218,6 +1221,7 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
             }
         }
         let mut at = Source {
+            item,
             created: Vec::new(),
             dirs: Vec::new(),
             new_dirs: Vec::new(),
@@ -1318,8 +1322,11 @@ fn transfer(j: &Job, items: Vec<(PathBuf, PathBuf)>, decisions: &Decisions, exac
                 j.path_err(&d, Retry::RemoveSource(Leftover { copied: None, dirs: dirs.clone() }), format!("{}: {e}", d.display()), &mut checks);
             }
         }
-        j.pairs.lock().unwrap().extend(at.created);
+        moved.extend(at.created.into_iter().map(|p| (at.item, p)));
     }
+    // Yeniden adlandırılanlar kopyalananlardan önce biter, geri alma ise işteki sıraya güvenir
+    moved.sort_by_key(|(item, _)| *item);
+    j.pairs.lock().unwrap().extend(moved.into_iter().map(|(_, p)| p));
 }
 
 fn dest_of(target: &Path) -> PathBuf {
@@ -2157,6 +2164,19 @@ mod tests {
         assert_eq!(*job.errors.lock().unwrap(), Vec::<String>::new());
         assert!(!root.join("to/foo").exists() && !root.join("a/foo/sub").exists());
         assert!(root.join("a/foo/x").exists() && root.join("b/foo/sub/y").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn finished_moves_are_listed_in_the_order_they_were_given() {
+        let root = test_dir("order");
+        put(root.join("a/foo/x"), "x");
+        put(root.join("to/foo/z"), "z");
+        put(root.join("b/y"), "y");
+        // İlki dolu klasörle birleştiği için kopyalanır, ikincisi hemen yeniden adlandırılır
+        let job = run(vec![root.join("a/foo"), root.join("b/y")], root.join("to"), true);
+        let from: Vec<_> = job.pairs.lock().unwrap().iter().map(|(from, _)| from.clone()).collect();
+        assert_eq!(from, [root.join("a/foo/x"), root.join("b/y")]);
         fs::remove_dir_all(&root).unwrap();
     }
 
