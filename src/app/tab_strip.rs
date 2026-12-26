@@ -14,8 +14,9 @@ pub(super) enum Caption {
 }
 
 /// Windows 11 pencere düğmesi (46 px genişlik, kapatta kırmızı vurgu)
-pub(super) fn caption_button(ui: &mut egui::Ui, kind: Caption) -> egui::Response {
+pub(super) fn caption_button(ui: &mut egui::Ui, kind: Caption, name: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, TITLE_H - 4.0), Sense::click());
+    button_info(&resp, true, name);
     let dark = ui.visuals().dark_mode;
     let mut fg = pal_of(ui).text;
     if resp.hovered() || resp.is_pointer_button_down_on() {
@@ -123,6 +124,11 @@ impl App {
                     self.active = i;
                     self.tab_drag = Some(i);
                 }
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, &title));
+                ui.ctx().accesskit_node_builder(resp.id, |node| {
+                    node.set_role(egui::accesskit::Role::Tab);
+                    node.set_selected(active);
+                });
                 let painter = ui.painter().clone();
                 let radius = CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
                 if active {
@@ -141,6 +147,7 @@ impl App {
                 // Kapat düğmesi
                 let close_rect = Rect::from_center_size(egui::pos2(rect.right() - 20.0, rect.center().y), egui::vec2(28.0, 24.0));
                 let close = ui.interact(close_rect, egui::Id::new(("tab_close", i)), Sense::click()).on_hover_text(crate::i18n::t("Sekmeyi kapat (Ctrl+W)"));
+                button_info(&close, true, crate::i18n::t("Sekmeyi kapat"));
                 if close.hovered() {
                     painter.rect_filled(close_rect, 4.0, p.nav_sel);
                 }
@@ -195,20 +202,21 @@ impl App {
                 });
             }
             ui.add_space(6.0);
-            let plus = ui.allocate_ui_with_layout(egui::vec2(40.0, tab_h), Layout::left_to_right(Align::Center), |ui| flat_icon(ui, g::ADD, egui::vec2(40.0, 30.0), 12.0, true)).inner;
+            let plus = ui.allocate_ui_with_layout(egui::vec2(40.0, tab_h), Layout::left_to_right(Align::Center), |ui| flat_icon(ui, g::ADD, crate::i18n::t("Yeni sekme (Ctrl+T)"), egui::vec2(40.0, 30.0), 12.0, true)).inner;
             if plus.on_hover_text(crate::i18n::t("Yeni sekme (Ctrl+T)")).clicked() {
                 actions.push(Action::NewTab(PathBuf::new()));
             }
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                if caption_button(ui, Caption::Close).clicked() {
+                if caption_button(ui, Caption::Close, crate::i18n::t("Kapat")).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 let (kind, tip) = if maximized { (Caption::Restore, crate::i18n::t("Geri getir")) } else { (Caption::Maximize, crate::i18n::t("Ekranı kapla")) };
-                if caption_button(ui, kind).on_hover_text(tip).clicked() {
+                if caption_button(ui, kind, tip).on_hover_text(tip).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                 }
-                if caption_button(ui, Caption::Minimize).on_hover_text(crate::i18n::t("Simge durumuna küçült")).clicked() {
+                let tip = crate::i18n::t("Simge durumuna küçült");
+                if caption_button(ui, Caption::Minimize, tip).on_hover_text(tip).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
             });

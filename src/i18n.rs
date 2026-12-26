@@ -556,6 +556,7 @@ static TABLE: &[(&str, &str)] = &[
     ("Paylaş", "Share"),
     ("Daralt", "Collapse"),
     ("Genişlet", "Expand"),
+    ("Alt klasörler", "Subfolders"),
     ("Yönet", "Manage"),
     ("Ağ sürücüsüne bağlan…", "Map network drive…"),
     ("Ağ sürücüsünün bağlantısını kes…", "Disconnect network drive…"),

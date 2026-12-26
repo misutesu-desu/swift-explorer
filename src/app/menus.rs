@@ -48,7 +48,7 @@ pub(super) fn menu_strip(ui: &mut egui::Ui, buttons: &[(&str, &str, bool)]) -> O
         let w = buttons.len() as f32 * 44.0 - 4.0;
         ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
         for (i, (glyph, tip, enabled)) in buttons.iter().enumerate() {
-            if flat_icon(ui, glyph, egui::vec2(40.0, 34.0), 16.0, *enabled).on_hover_text(crate::i18n::t(tip)).clicked() {
+            if flat_icon(ui, glyph, crate::i18n::t(tip), egui::vec2(40.0, 34.0), 16.0, *enabled).on_hover_text(crate::i18n::t(tip)).clicked() {
                 hit = Some(i);
             }
         }

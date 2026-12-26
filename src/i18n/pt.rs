@@ -397,6 +397,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Paylaş", "Compartilhar"),
     ("Daralt", "Recolher"),
     ("Genişlet", "Expandir"),
+    ("Alt klasörler", "Subpastas"),
     ("Yönet", "Gerenciar"),
     ("Ağ sürücüsüne bağlan…", "Mapear unidade de rede…"),
     ("Ağ sürücüsünün bağlantısını kes…", "Desconectar unidade de rede…"),

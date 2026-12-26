@@ -11,16 +11,16 @@ impl App {
             let t = &self.tabs[self.active];
             let (can_back, can_fwd, can_up) = (!t.back.is_empty(), !t.forward.is_empty(), !t.path.as_os_str().is_empty());
             let size = egui::vec2(40.0, 32.0);
-            if flat_icon(ui, g::BACK, size, 16.0, can_back).on_hover_text(crate::i18n::t("Geri (Alt+Sol ok)")).clicked() {
+            if flat_icon(ui, g::BACK, crate::i18n::t("Geri (Alt+Sol ok)"), size, 16.0, can_back).on_hover_text(crate::i18n::t("Geri (Alt+Sol ok)")).clicked() {
                 actions.push(Action::Back);
             }
-            if flat_icon(ui, g::FORWARD, size, 16.0, can_fwd).on_hover_text(crate::i18n::t("İleri (Alt+Sağ ok)")).clicked() {
+            if flat_icon(ui, g::FORWARD, crate::i18n::t("İleri (Alt+Sağ ok)"), size, 16.0, can_fwd).on_hover_text(crate::i18n::t("İleri (Alt+Sağ ok)")).clicked() {
                 actions.push(Action::Forward);
             }
-            if flat_icon(ui, g::UP, size, 16.0, can_up).on_hover_text(crate::i18n::t("Üst klasör (Alt+Yukarı ok)")).clicked() {
+            if flat_icon(ui, g::UP, crate::i18n::t("Üst klasör (Alt+Yukarı ok)"), size, 16.0, can_up).on_hover_text(crate::i18n::t("Üst klasör (Alt+Yukarı ok)")).clicked() {
                 actions.push(Action::Up);
             }
-            if flat_icon(ui, g::REFRESH, size, 16.0, true).on_hover_text(crate::i18n::t("Yenile (F5)")).clicked() {
+            if flat_icon(ui, g::REFRESH, crate::i18n::t("Yenile (F5)"), size, 16.0, true).on_hover_text(crate::i18n::t("Yenile (F5)")).clicked() {
                 actions.push(Action::Refresh);
             }
             ui.add_space(2.0);
@@ -44,7 +44,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(fl(g::SEARCH, 14.0).color(p.text));
-                        if !t.filter.is_empty() && flat_icon(ui, g::CANCEL, egui::vec2(24.0, 24.0), 10.0, true).on_hover_text(crate::i18n::t("Temizle (Esc)")).clicked() {
+                        if !t.filter.is_empty() && flat_icon(ui, g::CANCEL, crate::i18n::t("Temizle (Esc)"), egui::vec2(24.0, 24.0), 10.0, true).on_hover_text(crate::i18n::t("Temizle (Esc)")).clicked() {
                             clear = true;
                         }
                         let hint = RichText::new(hint).color(p.weak);
@@ -234,11 +234,11 @@ impl App {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(4.0);
-                if flat_icon(ui, g::PC, egui::vec2(30.0, 26.0), 16.0, true).on_hover_text(crate::i18n::t("Bu bilgisayar")).clicked() {
+                if flat_icon(ui, g::PC, crate::i18n::t("Bu bilgisayar"), egui::vec2(30.0, 26.0), 16.0, true).on_hover_text(crate::i18n::t("Bu bilgisayar")).clicked() {
                     actions.push(Action::Navigate(PathBuf::from(THIS_PC)));
                 }
                 let chev = |ui: &mut egui::Ui, id: &Path| -> egui::Response {
-                    let r = flat_icon(ui, g::CHEVRON_RIGHT, egui::vec2(24.0, 26.0), 10.0, true);
+                    let r = flat_icon(ui, g::CHEVRON_RIGHT, crate::i18n::t("Alt klasörler"), egui::vec2(24.0, 26.0), 10.0, true);
                     let _ = id;
                     r
                 };

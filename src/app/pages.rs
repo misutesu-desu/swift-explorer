@@ -28,6 +28,7 @@ impl App {
                     ui.add_space(10.0);
                     for (path, name, pinned) in tiles {
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(250.0, 62.0), Sense::click());
+                        button_info(&resp, true, &name);
                         if resp.hovered() {
                             ui.painter().rect_filled(rect, 4.0, p.hover);
                         }
@@ -63,6 +64,7 @@ impl App {
             if !recent.is_empty() && self.page_group(ui, "recent", crate::i18n::t("Son")) {
                 for path in &recent {
                     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
+                    button_info(&r, true, &self.loc_name(path));
                     if r.hovered() {
                         ui.painter().rect_filled(rect.shrink2(egui::vec2(4.0, 0.0)), 4.0, p.hover);
                     }
@@ -120,6 +122,8 @@ impl App {
                     for d in drives {
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(262.0, 54.0), Sense::click());
                         let sel = self.tabs[self.active].cursor_path.as_ref() == Some(&d.root);
+                        let info = if d.total > 0 { crate::i18n::tf("{} boş, {} toplam", &[&crate::format::size(d.free), &crate::format::size(d.total)]) } else { String::new() };
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, sel, format!("{} {info}", d.label).trim_end()));
                         if sel {
                             ui.painter().rect_filled(rect, 4.0, p.sel);
                         } else if resp.hovered() {
@@ -138,8 +142,7 @@ impl App {
                             let fill = if used > 0.9 { Color32::from_rgb(196, 43, 28) } else { accent };
                             ui.painter().rect_filled(Rect::from_min_size(bar.min, egui::vec2(bar.width() * used.clamp(0.0, 1.0), bar.height())), 0.0, fill);
                             ui.painter().rect_stroke(bar, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(188, 188, 188)), egui::StrokeKind::Inside);
-                            let info = crate::i18n::tf("{} boş, {} toplam", &[&crate::format::size(d.free), &crate::format::size(d.total)]);
-                            ui.painter().text(egui::pos2(x, rect.top() + 45.0), Align2::LEFT_CENTER, info, egui::FontId::proportional(13.0), p.weak);
+                            ui.painter().text(egui::pos2(x, rect.top() + 45.0), Align2::LEFT_CENTER, &info, egui::FontId::proportional(13.0), p.weak);
                         }
                         if resp.clicked() {
                             self.tabs[self.active].cursor_path = Some(d.root.clone());

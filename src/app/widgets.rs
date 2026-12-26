@@ -10,10 +10,17 @@ pub(super) fn fl(glyph: &str, size: f32) -> RichText {
     RichText::new(glyph).font(fluent_font(size))
 }
 
-/// Explorer tarzı düz ikon düğmesi: yalnızca üzerine gelince zemin
-pub(super) fn flat_icon(ui: &mut egui::Ui, glyph: &str, size: Vec2, glyph_size: f32, enabled: bool) -> egui::Response {
+/// Elle çizilen düğmeyi ekran okuyucuya tanıtır
+pub(super) fn button_info(resp: &egui::Response, enabled: bool, name: &str) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+}
+
+/// Explorer tarzı düz ikon düğmesi: yalnızca üzerine gelince zemin. `name` ekranda görünmez,
+/// ekran okuyucu okur; kısayollu bir metinse kısayol atılır.
+pub(super) fn flat_icon(ui: &mut egui::Ui, glyph: &str, name: &str, size: Vec2, glyph_size: f32, enabled: bool) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
+    button_info(&resp, enabled, crate::palette::split_shortcut(name).0);
     let p = pal_of(ui);
     if enabled && (resp.hovered() || resp.is_pointer_button_down_on()) {
         let bg = if resp.is_pointer_button_down_on() { p.nav_sel } else { p.hover };
@@ -56,6 +63,8 @@ pub(super) fn draw_icon(painter: &egui::Painter, images: &mut ImageCache, path: 
 /// Explorer grup başlığı: "⌄ Dün". Tıklanınca açılır/kapanır.
 pub(super) fn group_header(ui: &mut egui::Ui, rect: Rect, label: &str, open: bool, id: egui::Id) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, label));
+    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
     let p = pal_of(ui);
     if resp.hovered() {
         ui.painter().rect_filled(rect.shrink2(egui::vec2(2.0, 2.0)), 4.0, p.hover);

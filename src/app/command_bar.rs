@@ -19,7 +19,7 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, 24.0), Sense::hover());
                 ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0_f32, p.line));
             };
-            let tool = |ui: &mut egui::Ui, glyph: &str, enabled: bool, tip: &str| flat_icon(ui, glyph, egui::vec2(40.0, 32.0), 16.0, enabled).on_hover_text(tip).clicked();
+            let tool = |ui: &mut egui::Ui, glyph: &str, enabled: bool, tip: &str| flat_icon(ui, glyph, tip, egui::vec2(40.0, 32.0), 16.0, enabled).on_hover_text(tip).clicked();
             // Metinli menü düğmesi (Yeni ⌄, Sırala ⌄, Görünüm ⌄)
             let menu_btn = |ui: &mut egui::Ui, glyph: &str, text: &str, chevron: bool, enabled: bool| {
                 let job = glyph_job(ui, glyph, None, text, chevron);
@@ -205,7 +205,7 @@ impl App {
             });
             sep(ui);
             let more = egui::Button::new(fl(g::MORE, 16.0)).frame(false).min_size(egui::vec2(40.0, 32.0));
-            egui::menu::menu_custom_button(ui, more, |ui| {
+            let more = egui::menu::menu_custom_button(ui, more, |ui| {
                 ui.add_enabled_ui(!home, |ui| {
                     if ui.button(crate::i18n::t("Tümünü seç            Ctrl+A")).clicked() {
                         actions.push(Action::SelectAll);
@@ -258,6 +258,7 @@ impl App {
                     ui.close_menu();
                 }
             });
+            button_info(&more.response, true, crate::i18n::t("Daha fazla seçenek göster"));
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut b = menu_btn(ui, g::PANE, crate::i18n::t("Ayrıntılar"), false, true);
