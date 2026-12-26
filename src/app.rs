@@ -301,6 +301,7 @@ pub struct App {
     /// Bu karede bir öğe menüsü çizildi
     shell_wanted: bool,
     hidden_shell: Vec<String>,
+    col_widths: Vec<f32>,
     /// Yan yana iki bölme: soldaki ve sağdaki sekmenin sırası
     split: Option<[usize; 2]>,
     /// Klavyenin ve komutların gittiği bölme (0 sol, 1 sağ)
@@ -469,6 +470,7 @@ impl App {
             hidden_shell: cfg.hidden_shell_items,
             undo: History::default(),
             ops: Ops::new(),
+            col_widths: cfg.col_widths,
             subdirs: HashMap::new(),
             subdirs_pending: Default::default(),
             subdirs_tx,

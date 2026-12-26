@@ -30,6 +30,8 @@ pub(super) struct Config {
     pub(super) previous_folder_app: Option<String>,
     /// Sağ tık menüsünde gösterilmeyen Windows menü öğeleri
     pub(super) hidden_shell_items: Vec<String>,
+    /// Ayrıntılar görünümündeki sütun genişlikleri, `details::Col` sırasıyla. 0 ya da eksikse otomatik.
+    pub(super) col_widths: Vec<f32>,
 }
 
 impl Default for Config {
@@ -54,6 +56,7 @@ impl Default for Config {
             last_update_check: 0,
             previous_folder_app: None,
             hidden_shell_items: vec![],
+            col_widths: vec![],
         }
     }
 }
@@ -304,6 +307,7 @@ impl App {
             lang: self.lang,
             recent: self.recent.clone(),
             hidden_shell_items: self.hidden_shell.clone(),
+            col_widths: self.col_widths.clone(),
             tips_dismissed: self.tips_dismissed,
             grouped: self.grouped.clone(),
             background: self.background,
