@@ -61,6 +61,17 @@ impl Default for Config {
     }
 }
 
+/// Okunamayan alan varsayılanına döner, dosyanın kalanı korunur
+fn parse_config(s: &str) -> Option<Config> {
+    use serde_json::{from_str, from_value, Map, Value};
+    if let Ok(cfg) = from_str(s) {
+        return Some(cfg);
+    }
+    let fields: Map<String, Value> = from_str(s).ok()?;
+    let known = fields.into_iter().filter(|(k, v)| from_value::<Config>(Value::Object(Map::from_iter([(k.clone(), v.clone())]))).is_ok());
+    from_value(Value::Object(known.collect())).ok()
+}
+
 pub(super) fn config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("SwiftExplorer").join("config.json"))
 }
@@ -69,7 +80,7 @@ pub(super) fn load_config() -> Config {
     config_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .or_else(|| legacy_config_path().and_then(|p| std::fs::read_to_string(p).ok()))
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|s| parse_config(&s))
         .unwrap_or_default()
 }
 
@@ -332,6 +343,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_values_only_reset_their_own_setting() {
+        let cfg = parse_config(r#"{"sort":"Colour","view_level":2,"theme":"neon","asc":false}"#).unwrap();
+        assert!(cfg.sort == SortKey::Name && cfg.theme == 0);
+        assert!(cfg.view_level == 2 && !cfg.asc);
+        assert!(parse_config("{").is_none());
+    }
 
     #[test]
     fn unreachable_tabs_survive_startup() {
