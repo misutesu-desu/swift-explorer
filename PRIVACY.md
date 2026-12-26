@@ -1,6 +1,6 @@
 # Swift Explorer privacy policy
 
-This policy covers Swift Explorer 0.10.0 for Windows and Linux.
+This policy covers Swift Explorer 0.11.0 for Windows and Linux.
 
 Swift Explorer reads file names, paths, sizes and dates to list, sort and search folders. It reads file contents for tasks such as previews, copying and extracting archives. It does not send your files, folder paths, searches or passwords to the developer or GitHub. It sends no usage analytics or crash reports.
 
