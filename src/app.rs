@@ -48,6 +48,7 @@ use files::*;
 use glyphs::*;
 use keys::*;
 use menus::*;
+use overlays::*;
 use tab_strip::*;
 use theme::*;
 use widgets::*;
@@ -268,7 +269,7 @@ pub struct App {
     focus_search: bool,
     type_buf: String,
     type_time: Instant,
-    toasts: Vec<(String, Instant, bool)>,
+    toasts: Vec<Toast>,
     preview: Preview,
     paste_prev: bool,
     last_title: String,
@@ -752,7 +753,7 @@ impl eframe::App for App {
             } else if j.cancel.load(Relaxed) {
                 self.toast(crate::i18n::tf("İptal edildi: {}", &[&j.label]), false);
             } else if j.kind == JobKind::Delete && !j.permanent {
-                self.toast(crate::i18n::tf("{} öğe geri dönüşüm kutusuna taşındı — geri almak için Ctrl+Z", &[&pair_count]), false);
+                self.trashed_toast(pair_count, !silent && pair_count > 0);
             } else if j.kind == JobKind::Restore {
                 self.toast(crate::i18n::t("Geri dönüşüm kutusundan geri yüklendi"), false);
             } else if j.kind == JobKind::Transfer && j.started.elapsed() > Duration::from_secs(2) {

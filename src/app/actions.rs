@@ -52,7 +52,7 @@ pub(super) fn expand_path(s: &str) -> PathBuf {
 
 impl App {
     pub(super) fn toast(&mut self, msg: impl Into<String>, error: bool) {
-        self.toasts.push((msg.into(), Instant::now(), error));
+        self.push_toast(Toast::new(msg.into(), error));
     }
 
     pub(super) fn mark_views_dirty(&mut self) {

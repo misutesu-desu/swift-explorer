@@ -255,7 +255,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Aramayı kapat / filtreyi temizle / seçimi kaldır", "検索を閉じる / フィルターをクリア / 選択を解除"),
     (" (+{} hata)", " (+{} 件のエラー)"),
     ("İptal edildi: {}", "キャンセルしました: {}"),
-    ("{} öğe geri dönüşüm kutusuna taşındı — geri almak için Ctrl+Z", "{} 個の項目をごみ箱に移動しました — Ctrl+Z で元に戻せます"),
+    ("{} öğe geri dönüşüm kutusuna taşındı", "{} 個の項目をごみ箱に移動しました"),
     ("Geri dönüşüm kutusundan geri yüklendi", "ごみ箱から元に戻しました"),
     ("Diske yazılıyor, bitene kadar sürücüyü çıkarmayın", "ディスクに書き込んでいます。終わるまでドライブを取り外さないでください"),
     ("Diske yazıldı, sürücüyü çıkarabilirsiniz: {}", "ディスクに書き込みました。ドライブを取り外せます: {}"),

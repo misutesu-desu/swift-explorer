@@ -414,7 +414,7 @@ static TABLE: &[(&str, &str)] = &[
     ("Aramayı kapat / filtreyi temizle / seçimi kaldır", "Close search / clear filter / clear selection"),
     (" (+{} hata)", " (+{} errors)"),
     ("İptal edildi: {}", "Canceled: {}"),
-    ("{} öğe geri dönüşüm kutusuna taşındı — geri almak için Ctrl+Z", "{} items moved to the Recycle Bin — press Ctrl+Z to undo"),
+    ("{} öğe geri dönüşüm kutusuna taşındı", "{} items moved to the Recycle Bin"),
     ("Geri dönüşüm kutusundan geri yüklendi", "Restored from the Recycle Bin"),
     ("Diske yazılıyor, bitene kadar sürücüyü çıkarmayın", "Writing to disk, don't remove the drive until it finishes"),
     ("Diske yazıldı, sürücüyü çıkarabilirsiniz: {}", "Written to disk, the drive can be removed: {}"),

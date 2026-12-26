@@ -255,7 +255,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Aramayı kapat / filtreyi temizle / seçimi kaldır", "Suche schließen / Filter löschen / Auswahl aufheben"),
     (" (+{} hata)", " (+{} Fehler)"),
     ("İptal edildi: {}", "Abgebrochen: {}"),
-    ("{} öğe geri dönüşüm kutusuna taşındı — geri almak için Ctrl+Z", "{} Elemente in den Papierkorb verschoben — Ctrl+Z zum Rückgängigmachen"),
+    ("{} öğe geri dönüşüm kutusuna taşındı", "{} Elemente in den Papierkorb verschoben"),
     ("Geri dönüşüm kutusundan geri yüklendi", "Aus dem Papierkorb wiederhergestellt"),
     ("Diske yazılıyor, bitene kadar sürücüyü çıkarmayın", "Wird auf den Datenträger geschrieben, Laufwerk bis zum Ende nicht entfernen"),
     ("Diske yazıldı, sürücüyü çıkarabilirsiniz: {}", "Auf den Datenträger geschrieben, das Laufwerk kann entfernt werden: {}"),
